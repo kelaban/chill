@@ -1,8 +1,9 @@
 import type { PersonSummary, Row as RowT, TitleSummary } from "@chill/shared";
 import { setFocus } from "@noriginmedia/norigin-spatial-navigation";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { img } from "../api";
+import { recall, remember, restoreFocus, restoreScroll } from "../memory";
 import { FocusGroup, Focusable } from "./Focusable";
 
 export function Button({ children, onEnter, primary, focusKey, testId, icon }: { children: ReactNode; onEnter: () => void; primary?: boolean; focusKey?: string; testId?: string; icon?: ReactNode }) {
@@ -69,7 +70,7 @@ export function Card({ t, onEnter, focusKey, wide, fill }: { t: TitleSummary; on
 export function PersonCard({ p, onEnter }: { p: PersonSummary; onEnter: () => void }) {
   const initials = p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("");
   return (
-    <Focusable onEnter={onEnter} testId={`person-${p.id}`} label={p.name} className="focus-pop flex flex-col items-center gap-3 rounded-xl p-3 text-center" focusedClassName="is-focused bg-white/10">
+    <Focusable focusKey={`person-${p.id}`} onEnter={onEnter} testId={`person-${p.id}`} label={p.name} className="focus-pop flex flex-col items-center gap-3 rounded-xl p-3 text-center" focusedClassName="is-focused bg-white/10">
       <div className="h-40 w-40 overflow-hidden rounded-full bg-ink-3">
         {p.photoPath ? (
           <img src={img("w185", p.photoPath)} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
@@ -103,9 +104,9 @@ export function Row({ row, onOpen, wide }: { row: RowT; onOpen: (t: TitleSummary
     <section data-row={row.id} className="group/row relative mb-10" data-testid={`row-${row.id}`} onMouseEnter={measure}>
       <h2 className="mb-3 px-16 text-2xl font-bold">{row.title}</h2>
       <div className="relative">
-        <FocusGroup focusKey={`row-${row.id}`} innerRef={(el) => (scroller.current = el)} className="no-scrollbar flex gap-4 overflow-x-auto px-16 py-4">
+        <FocusGroup focusKey={`row-${row.id}`} scrollKey={row.id} innerRef={(el) => (scroller.current = el)} className="no-scrollbar flex gap-4 overflow-x-auto px-16 py-4">
           {row.items.map((t) => (
-            <Card key={t.showId ?? t.tmdbId} t={t} wide={wide} onEnter={() => onOpen(t)} />
+            <Card key={t.showId ?? t.tmdbId} focusKey={`${row.id}:${t.showId ?? t.tmdbId}`} t={t} wide={wide} onEnter={() => onOpen(t)} />
           ))}
         </FocusGroup>
         {!ends.start && <Paddle dir={-1} rowId={row.id} onClick={() => page(-1)} />}
@@ -156,6 +157,7 @@ export function Nav() {
       {NAV.map((n) => (
         <Focusable
           key={n.to}
+          focusKey={`nav-${n.to}`}
           testId={`nav-${n.label.toLowerCase().replace(" ", "-")}`}
           onEnter={() => nav(n.to)}
           className={`rounded-full px-5 py-2 text-xl transition-colors ${loc.pathname === n.to ? "font-bold text-white" : "text-white/70"}`}
@@ -165,20 +167,44 @@ export function Nav() {
         </Focusable>
       ))}
       <div className="flex-1" />
-      <Focusable testId="nav-profiles" onEnter={() => nav("/profiles")} className="rounded-full px-5 py-2 text-xl text-white/70" focusedClassName="bg-white !text-black">
+      <Focusable focusKey="nav-profiles" testId="nav-profiles" onEnter={() => nav("/profiles")} className="rounded-full px-5 py-2 text-xl text-white/70" focusedClassName="bg-white !text-black">
         Profiles
       </Focusable>
     </FocusGroup>
   );
 }
 
-/** Focus `key` once it exists (after data loads). */
+/**
+ * Focus `key` once it exists (after data loads) — unless this is Back to a page
+ * we've seen: then return to the item that was focused, with the page and every
+ * row scrolled where they were. Pages remember themselves as they're left.
+ */
 export function useInitialFocus(key: string, ready: boolean) {
+  const loc = useLocation();
+  const back = useNavigationType() === "POP";
+  const memory = useRef(back ? recall(loc.key) : undefined);
+  const settled = useRef(false);
+  // Scroll back before the first paint, so the page doesn't flash at the top.
+  useLayoutEffect(() => {
+    if (ready && memory.current?.focus) restoreScroll(memory.current);
+  }, [ready]);
   useEffect(() => {
     if (!ready) return;
-    const t = setTimeout(() => setFocus(key), 30);
+    const t = setTimeout(() => {
+      const m = memory.current;
+      memory.current = undefined;
+      if (!(m && restoreFocus(m))) setFocus(key);
+      settled.current = true;
+    }, 30);
     return () => clearTimeout(t);
   }, [key, ready]);
+  // Runs while the leaving page is still in the DOM (layout cleanup precedes removal).
+  useLayoutEffect(() => {
+    const entry = loc.key;
+    return () => {
+      if (settled.current) remember(entry);
+    };
+  }, [loc.key]);
 }
 
 export function Page({ children, nav = true }: { children: ReactNode; nav?: boolean }) {

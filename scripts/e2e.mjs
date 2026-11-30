@@ -84,6 +84,37 @@ try {
   check(true, "Back returns home");
   await page.screenshot({ path: path.join(out, "home.png") });
 
+  console.log("back returns to where you were");
+  const pageY = () => page.evaluate(() => document.getElementById("root").scrollTop);
+  const where = () => page.evaluate(() => {
+    const f = document.querySelector("[data-focused=true]");
+    const row = f?.closest("[data-row]");
+    return { card: f?.getAttribute("data-testid"), row: row?.getAttribute("data-row"), left: row?.querySelector("[data-scroll-key]")?.scrollLeft ?? 0, y: document.getElementById("root").scrollTop };
+  });
+  await page.waitForFunction(() => document.querySelector("[data-focused=true]")?.getAttribute("data-testid")?.startsWith("card-"));
+  await press("ArrowDown", 2);
+  await press("ArrowRight", 14);
+  await page.waitForTimeout(400);
+  const was = await where();
+  check(was.y > 300 && was.left > 300, `scrolled down to ${was.row} and along it (${was.y}px down, ${was.left}px along) on ${was.card}`);
+  await press("Enter");
+  await page.waitForSelector("[data-testid=detail-title]");
+  await page.waitForFunction(() => document.querySelector("[data-focused=true]")?.getAttribute("data-testid") === "detail-play");
+  await page.keyboard.down("Escape"), await page.keyboard.up("Escape");
+  await page.waitForSelector("[data-row]");
+  await page.waitForTimeout(400);
+  const now = await where();
+  check(now.card === was.card && now.row === was.row, `Back focuses the same card in the same row (${now.card} in ${now.row})`);
+  check(Math.abs(now.y - was.y) < 4 && Math.abs(now.left - was.left) < 4, `…with the page and the row scrolled where they were (${now.y}px down, ${now.left}px along)`);
+  await press("ArrowLeft");
+  check((await focused()) !== now.card && (await pageY()) === now.y, "the remote carries on from there");
+  // A new visit (not Back) starts at the top. (A same-URL goto is a reload, which keeps the entry.)
+  await page.goto(`${base}/my-list`);
+  await page.goto(`${base}/`);
+  await page.waitForFunction(() => document.querySelector("[data-focused=true]")?.getAttribute("data-testid")?.startsWith("card-"));
+  await page.waitForTimeout(300);
+  check((await pageY()) === 0 && (await focused()) !== now.card, "a new visit to Home still starts at the top");
+
   console.log("pointer-only browsing (Magic Remote)");
   const scrollY = () => page.evaluate(() => { const r = document.getElementById("root"); return r && r.scrollHeight > r.clientHeight ? r.scrollTop : document.scrollingElement.scrollTop; });
   await page.mouse.move(960, 300, { steps: 3 });

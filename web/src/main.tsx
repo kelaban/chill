@@ -49,6 +49,9 @@ if (tv) document.documentElement.classList.add("tv");
   window.addEventListener("keydown", () => root.classList.remove("pointer"), { capture: true, passive: true });
 }
 
+// We put the scroll back ourselves (memory.ts); the browser's guess fights it.
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
 init({ debug: false, visualDebug: false, throttle: 80, throttleKeypresses: true });
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
@@ -77,7 +80,9 @@ function Shell() {
   const needsProfile = !profileId() && loc.pathname !== "/profiles";
   if (needsProfile) return <Navigate to="/profiles" replace />;
   return (
-    <Routes>
+    // One mount per page (not per query string: Search and Browse rewrite theirs as
+    // you type), so /title/1 → /title/2 starts clean and each page remembers itself.
+    <Routes location={loc} key={loc.pathname}>
       <Route path="/" element={<Home />} />
       <Route path="/tv" element={<Navigate to="/" replace />} />
       <Route path="/profiles" element={<Profiles />} />
