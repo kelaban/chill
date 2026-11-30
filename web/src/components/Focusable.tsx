@@ -63,8 +63,8 @@ export function Focusable({ children, onEnter, onFocus, className = "", focusedC
 
 /** A focus container that remembers its last focused child (rows, menus). */
 export function FocusGroup({
-  children, focusKey, className, testId, boundary, innerRef,
-}: { children: ReactNode; focusKey?: string; className?: string; testId?: string; boundary?: boolean; innerRef?: (el: HTMLDivElement | null) => void }) {
+  children, focusKey, className, testId, boundary, innerRef, scrollKey,
+}: { children: ReactNode; focusKey?: string; className?: string; testId?: string; boundary?: boolean; innerRef?: (el: HTMLDivElement | null) => void; /** Remember this scroller's position for Back. */ scrollKey?: string }) {
   const { ref, focusKey: key } = useFocusable({ focusKey, saveLastFocusedChild: true, trackChildren: true, isFocusBoundary: boundary });
   return (
     <FocusContext.Provider value={key}>
@@ -75,6 +75,7 @@ export function FocusGroup({
         }}
         className={className}
         data-testid={testId}
+        data-scroll-key={scrollKey}
       >
         {children}
       </div>

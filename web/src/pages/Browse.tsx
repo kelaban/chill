@@ -51,7 +51,7 @@ export function Browse() {
         <FocusGroup focusKey="grid" className="grid grid-cols-7 gap-5">
           {items.map((t, i) => (
             <div key={`${t.tmdbId}-${i}`} data-row="grid">
-              <Card fill t={t} onEnter={() => nav(titleHref(t))} />
+              <Card fill focusKey={`grid-${t.tmdbId}-${i}`} t={t} onEnter={() => nav(titleHref(t))} />
             </div>
           ))}
           {q.hasNextPage && (

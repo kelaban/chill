@@ -61,6 +61,7 @@ export function Show() {
         {show.seasons.map((s) => (
           <Focusable
             key={s.number}
+            focusKey={`season-${s.number}`}
             testId={`season-${s.number}`}
             onEnter={() => setSeason(s.number)}
             onFocus={() => setSeason(s.number)}
@@ -85,7 +86,7 @@ export function Show() {
 function Episode({ e, poster, onPlay }: { e: EpisodeItem; poster: string | null; onPlay: () => void }) {
   return (
     <div data-row={`ep-${e.tmdbId}`}>
-      <Focusable testId={`episode-${e.season}-${e.episode}`} onEnter={onPlay} className="flex gap-6 rounded-xl bg-white/5 p-4" focusedClassName="!bg-white/15 ring-4 ring-white">
+      <Focusable focusKey={`episode-${e.season}-${e.episode}`} testId={`episode-${e.season}-${e.episode}`} onEnter={onPlay} className="flex gap-6 rounded-xl bg-white/5 p-4" focusedClassName="!bg-white/15 ring-4 ring-white">
         <div className="relative aspect-video w-[18rem] shrink-0 overflow-hidden rounded-lg bg-ink-3">
           {(e.stillPath ?? poster) && <img src={img("w500", e.stillPath ?? poster)} alt="" loading="lazy" className="h-full w-full object-cover" />}
           {e.progress !== null && (

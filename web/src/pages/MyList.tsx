@@ -18,7 +18,7 @@ export function MyList() {
         <FocusGroup focusKey="my-list-grid" className="grid grid-cols-7 gap-5">
           {row?.items.map((t) => (
             <div key={t.tmdbId} data-row="list">
-              <Card fill t={t} onEnter={() => nav(titleHref(t))} />
+              <Card fill focusKey={`my-list-${t.tmdbId}`} t={t} onEnter={() => nav(titleHref(t))} />
             </div>
           ))}
         </FocusGroup>

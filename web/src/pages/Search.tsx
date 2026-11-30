@@ -61,7 +61,7 @@ export function Search() {
           <FocusGroup focusKey="results" className="grid grid-cols-5 gap-5 pb-10" testId="search-results">
             {data?.map((t) => (
               <div key={t.tmdbId} data-row="results">
-                <Card fill t={t} onEnter={() => nav(titleHref(t))} />
+                <Card fill focusKey={`results-${t.tmdbId}`} t={t} onEnter={() => nav(titleHref(t))} />
               </div>
             ))}
           </FocusGroup>
@@ -84,7 +84,7 @@ export function Search() {
               <FocusGroup focusKey="show-results" className="grid grid-cols-5 gap-5 pb-10" testId="show-results">
                 {shows.data.map((t) => (
                   <div key={t.showId} data-row="show-results">
-                    <Card fill t={t} onEnter={() => nav(titleHref(t))} />
+                    <Card fill focusKey={`show-results-${t.showId}`} t={t} onEnter={() => nav(titleHref(t))} />
                   </div>
                 ))}
               </FocusGroup>
