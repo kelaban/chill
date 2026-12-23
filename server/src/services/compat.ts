@@ -38,6 +38,30 @@ export async function keyframeAtOrBefore(input: string, t: number): Promise<numb
   }
 }
 
+/** The video keyframes either side of `t`. ffprobe's own seek starts at the one before; `after` is null if none follows within 12 s. */
+export async function keyframesAround(input: string, t: number): Promise<{ before: number; after: number | null } | null> {
+  try {
+    const { stdout } = await runProcess(
+      "ffprobe",
+      ["-v", "error", "-select_streams", "v:0", "-read_intervals", `${t}%+12`, "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", input],
+      { timeoutMs: 5_000 },
+    );
+    let before: number | null = null;
+    let after: number | null = null;
+    for (const line of stdout.toString().split("\n")) {
+      const [pts, flags] = line.split(",");
+      const x = Number(pts);
+      if (!flags?.startsWith("K") || !pts || !Number.isFinite(x)) continue;
+      if (x <= t + 0.001) before = Math.max(before ?? 0, x);
+      else after = Math.min(after ?? Infinity, x);
+    }
+    return before === null ? null : { before, after };
+  } catch (err) {
+    log.warn("keyframe probe failed", { err });
+    return null;
+  }
+}
+
 export async function compatStart(ctx: Ctx, v: VariantRow, t: number): Promise<number> {
   return keyframeAtOrBefore(await mediaInput(ctx, v), Math.max(0, t));
 }

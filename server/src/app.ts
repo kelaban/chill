@@ -13,7 +13,7 @@ import { contentTypeFor, mediaInput } from "./services/media.js";
 import { availability, ranking } from "./services/releases.js";
 import { evictVariant, publishStorage, report, variant } from "./services/storage.js";
 import { pendingUpgrade } from "./services/upgrade.js";
-import { compatResponse, compatStart } from "./services/compat.js";
+import { compatResponse, compatStart, keyframesAround } from "./services/compat.js";
 import { saveChoice, vttFor } from "./services/subtitles.js";
 import { manifestFor, trickplayDir } from "./services/trickplay.js";
 import { isEpisode, nextEpisode, searchShows, seasonEpisodes, showDetail, showsHome } from "./services/shows.js";
@@ -161,6 +161,13 @@ export function createApp(ctx: Ctx) {
     if (!v) return c.json({ error: "not found" }, 404);
     const start = await compatStart(ctx, v, Number(c.req.query("t") ?? 0) || 0);
     return c.json({ start, url: `/api/stream/${v.id}/compat?start=${start}` });
+  });
+  // The TV can only jump to keyframes: the ones either side of a skip's target.
+  app.get("/api/stream/:variantId/keyframes", async (c) => {
+    const v = variant(ctx, c.req.param("variantId"));
+    if (!v) return c.json({ error: "not found" }, 404);
+    const k = await keyframesAround(await mediaInput(ctx, v), Math.max(0, Number(c.req.query("t") ?? 0) || 0));
+    return k ? c.json(k) : c.json({ error: "unknown" }, 503);
   });
   app.get("/api/stream/:variantId/compat", async (c) => {
     const v = variant(ctx, c.req.param("variantId"));

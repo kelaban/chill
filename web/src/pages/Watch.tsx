@@ -6,7 +6,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, fmtTime, img, progress, telemetry } from "../api";
 import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
-import { isBack, KEY } from "../keys";
+import { isBack, isWebOs, KEY } from "../keys";
 import { audioIsSilent, needsCompat } from "../player/codecs";
 import { HandoffEngine } from "../player/handoff";
 import { THUMB_SCALE, Thumb } from "../player/trickplay";
@@ -241,7 +241,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         await hlsFallback();
       },
       onDebug: (m) => console.debug("[handoff]", m),
-    }, needsCompat);
+    }, { needsCompat, tv: isWebOs(), keyframes: api.keyframes });
     engine.current = e;
     (window as unknown as { __chillEngine?: HandoffEngine }).__chillEngine = e;
     (window as unknown as { __chillHandoff?: unknown[] }).__chillHandoff ??= [];

@@ -20,6 +20,11 @@ export function isBack(e: KeyboardEvent): boolean {
   return e.key === "Backspace" && !typing;
 }
 
+/** The TV itself, not a laptop showing the TV layout: its video player has limits of its own. */
+export function isWebOs(): boolean {
+  return /Web0S|webOS/i.test(navigator.userAgent);
+}
+
 export function isTV(): boolean {
   return /Web0S|webOS|SmartTV/i.test(navigator.userAgent) || document.documentElement.classList.contains("tv");
 }

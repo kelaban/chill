@@ -245,6 +245,11 @@ describe("audio the browser can't decode (E-AC3 in MKV)", () => {
 
     const start = await api<{ start: number; url: string }>("GET", `/api/stream/${st.stream!.variantId}/compat-start?t=31`);
     expect(start.start).toBe(30); // 2 s GOP: the keyframe at or before 31 s
+    // For the TV, which can only jump to keyframes: the ones either side.
+    const kf = (t: number) => api("GET", `/api/stream/${st.stream!.variantId}/keyframes?t=${t}`);
+    expect(await kf(31)).toEqual({ before: 30, after: 32 });
+    expect(await kf(0)).toEqual({ before: 0, after: 2 });
+
     const { probe } = await import("../src/media/ffmpeg.js");
     const p = await probe(base + start.url);
     expect(p.audioCodec).toBe("aac");

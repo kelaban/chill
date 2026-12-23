@@ -164,7 +164,9 @@ always lands exactly on a cut.
 
 **Fallbacks**, chosen from Phase 0's measurements:
 
-- If the TV can't run two decoders at once (one being 4K HEVC): single-element
+- **The LG TV can't** hold a second copy ready: it pauses the film (DECISIONS
+  D60). There the switch waits for the next pause or skip.
+- With `TV_TWO_DECODERS=0`, for other single-decoder players: single-element
   swap at a **black segment** at least as long as the measured swap latency;
   if none appears in the next 10 min, at the next natural break.
 - If the dynamic range differs (SDR ↔ HDR10 ↔ Dolby Vision): the TV panel

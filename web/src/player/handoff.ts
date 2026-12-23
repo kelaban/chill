@@ -66,11 +66,42 @@ export function correctionRate(errorS: number): number {
   return Math.min(1.08, Math.max(0.92, 1 - errorS));
 }
 
+/** Pure: which jump point a skip from `from` to `target` lands on: the nearest one that still moves the way that was asked. */
+export function landing(target: number, from: number, k: Keyframes): number {
+  const { before, after } = k;
+  if (after === null) return before;
+  const nearest = after - target < target - before ? after : before;
+  if (target > from && nearest <= from + 0.5) return after;
+  if (target < from && nearest >= from - 0.5) return before;
+  return nearest;
+}
+
+/** Jump points either side of a moment; `after` is null when none is close. */
+export interface Keyframes {
+  before: number;
+  after: number | null;
+}
+
+export interface EngineOptions {
+  /** Does this stream need the server's compat remux on this device? */
+  needsCompat?: (s: StreamInfo) => boolean;
+  /**
+   * The LG TV (measured on the G3, DECISIONS D60): giving a second <video> a
+   * source pauses the first, seeks land on the keyframe before the target, and
+   * requestVideoFrameCallback exists but never fires.
+   */
+  tv?: boolean;
+  /** The jump points around `t` in a copy (TV only). */
+  keyframes?: (variantId: string, t: number) => Promise<Keyframes>;
+}
+
 type Frame = { mediaTime: number; presentedAt: number };
 type RVFC = (cb: (now: number, meta: { mediaTime: number; presentedFrames: number }) => void) => number;
 
 const PREROLL_S = 1.2;
 const LEAD_S = 15;
+/** Skipping must stay quick: past this, let the TV land where it likes. */
+const KEYFRAMES_WAIT_MS = 1500;
 
 function once(el: HTMLMediaElement, ev: string, timeoutMs = 20_000): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -112,15 +143,24 @@ export class HandoffEngine {
   /** Subtitle prepared on the standby element for a switch in progress. */
   private nextSub: ActiveSub | null | undefined = undefined;
 
+  /** TV: where a skip is heading while its landing point is looked up. */
+  private seekTarget: number | null = null;
+  private seekSeq = 0;
+  /** TV: a copy switch is under way; what was asked for meanwhile. */
+  private swap: { play: boolean; seek: number | null } | null = null;
+
   constructor(
     private container: HTMLElement,
     private ev: EngineEvents = {},
-    /** Does this stream need the server's compat remux on this device? */
-    private needsCompat: (s: StreamInfo) => boolean = () => false,
+    private opts: EngineOptions = {},
   ) {
     this.els = [this.makeVideo(), this.makeVideo()];
     this.show(this.els[0]);
     this.hide(this.els[1]);
+  }
+
+  private needsCompat(s: StreamInfo): boolean {
+    return this.opts.needsCompat?.(s) ?? false;
   }
 
   get active() {
@@ -137,7 +177,7 @@ export class HandoffEngine {
   }
   /** Position in the film (not the element's clock). */
   now(): number {
-    return this.offset + this.active.currentTime;
+    return this.swap?.seek ?? this.seekTarget ?? this.offset + this.active.currentTime;
   }
   duration(): number {
     return this.stream?.durationS || (this.active.duration ? this.offset + this.active.duration : 0);
@@ -233,6 +273,7 @@ export class HandoffEngine {
   async load(stream: StreamInfo, startAtS: number, autoplay = true): Promise<void> {
     if (this.needsCompat(stream)) return this.loadCompat(stream, startAtS, autoplay);
     this.generation++;
+    this.dropSeek();
     this.stream = stream;
     this.dropHls();
     this.offset = 0;
@@ -258,6 +299,7 @@ export class HandoffEngine {
    */
   async loadCompat(stream: StreamInfo, atS: number, autoplay = true): Promise<void> {
     this.generation++;
+    this.dropSeek();
     this.stream = stream;
     this.dropHls();
     const res = await fetch(`/api/stream/${encodeURIComponent(stream.variantId)}/compat-start?t=${Math.max(0, atS).toFixed(3)}`);
@@ -290,6 +332,7 @@ export class HandoffEngine {
   /** Last resort: put.io's HLS (converted by put.io) at the current moment. */
   async attachHls(url: string, atS: number): Promise<void> {
     this.generation++;
+    this.dropSeek();
     this.dropHls();
     const v = this.active;
     this.offset = 0;
@@ -315,20 +358,32 @@ export class HandoffEngine {
     this.hls = null;
   }
 
+  private dropSeek() {
+    this.seekSeq++;
+    this.seekTarget = null;
+  }
+
   play() {
-    void this.active.play();
+    if (this.swap) this.swap.play = true;
+    else void this.active.play();
   }
   pause() {
-    this.active.pause();
+    if (this.swap) this.swap.play = false;
+    else this.active.pause();
   }
   toggle() {
-    if (this.active.paused) this.play();
+    if (this.swap ? !this.swap.play : this.active.paused) this.play();
     else this.pause();
   }
   seekBy(deltaS: number) {
     this.seekTo(this.now() + deltaS);
   }
   seekTo(t: number) {
+    if (this.swap) {
+      this.swap.seek = Math.max(0, t); // done on the new copy, once it's in
+      return;
+    }
+    const from = this.now();
     this.generation++; // any handoff in preparation is now stale
     const v = this.active;
     const target = Math.max(0, Math.min(t, (this.duration() || Infinity) - 1));
@@ -340,9 +395,31 @@ export class HandoffEngine {
       if (this.naturalBreak) void this.swapAtBreak();
       return;
     }
+    if (this.opts.tv) {
+      if (this.naturalBreak) void this.swapAtBreak(target, from);
+      else void this.seekOnTv(target, from);
+      return;
+    }
     v.currentTime = target;
     if (this.naturalBreak) void this.swapAtBreak();
     else if (this.pending) void this.upgrade(this.pending);
+  }
+
+  private async seekOnTv(target: number, from: number): Promise<void> {
+    const seq = ++this.seekSeq;
+    this.seekTarget = target;
+    const at = await this.landOn(this.variantId, target, from);
+    if (seq !== this.seekSeq || this.destroyed) return;
+    this.active.currentTime = at;
+    this.seekTarget = null;
+  }
+
+  /** The TV can only jump to keyframes: the best one for this skip (or `target` itself if we can't find out quickly). */
+  private async landOn(variantId: string, target: number, from: number): Promise<number> {
+    if (!this.opts.keyframes || target <= 0) return target;
+    const k = await Promise.race([this.opts.keyframes(variantId, target).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), KEYFRAMES_WAIT_MS))]);
+    // Just past it, so rounding can't drop to the keyframe before.
+    return k ? landing(target, from, k) + 0.05 : target;
   }
 
   /** A better copy is ready. Never asks; picks the least visible way in. */
@@ -354,6 +431,12 @@ export class HandoffEngine {
     // streams (either side) switch at the next pause or seek instead.
     if (up.mode === "natural-break" || this.compat || this.needsCompat(up.to)) {
       this.naturalBreak = up;
+      return;
+    }
+    // The TV can't hold a second copy ready behind the film without pausing it.
+    if (this.opts.tv && up.mode === "seamless") {
+      this.naturalBreak = up;
+      if (this.active.paused) void this.swapAtBreak();
       return;
     }
     if (this.busy) return;
@@ -381,7 +464,7 @@ export class HandoffEngine {
   /** Wait until the active element's media time reaches `t` (frame-accurate where supported). */
   private waitFor(t: number, gen: number): Promise<boolean> {
     const v = this.active;
-    const rvfc = (v as unknown as { requestVideoFrameCallback?: RVFC }).requestVideoFrameCallback?.bind(v);
+    const rvfc = this.opts.tv ? undefined : (v as unknown as { requestVideoFrameCallback?: RVFC }).requestVideoFrameCallback?.bind(v);
     return new Promise((resolve) => {
       const check = (mt: number) => {
         if (gen !== this.generation || this.destroyed) return resolve(false);
@@ -408,6 +491,7 @@ export class HandoffEngine {
     }
     s.currentTime = Math.max(0, toAt);
     await once(s, "seeked");
+    if (this.opts.tv) return; // nothing plays meanwhile on the TV: don't add to the wait
     // Let it buffer a few seconds before we commit.
     const t0 = performance.now();
     while (bufferedAhead(s) < 4 && performance.now() - t0 < 15_000) await new Promise((r) => setTimeout(r, 100));
@@ -483,16 +567,22 @@ export class HandoffEngine {
     }
   }
 
-  /** Paused or seeked: the screen is static anyway, so switch now. */
-  private async swapAtBreak() {
+  /** Paused or seeked: the screen is static anyway, so switch now. TV skips pass where they're going (and from). */
+  private async swapAtBreak(target?: number, cameFrom?: number) {
     const up = this.naturalBreak;
     if (!up || this.busy || up.fromVariantId !== this.variantId) return;
     this.busy = true;
+    const before = this.active;
+    if (this.opts.tv) {
+      this.dropSeek();
+      this.swap = { play: !before.paused, seek: null };
+    }
     try {
       const a = this.active;
       const wasPlaying = !a.paused;
-      const from = this.now();
-      const at = up.a * from + up.b;
+      const from = target ?? this.now();
+      let at = up.a * from + up.b;
+      if (target !== undefined && cameFrom !== undefined && !this.needsCompat(up.to)) at = await this.landOn(up.to.variantId, at, up.a * cameFrom + up.b);
       if (this.needsCompat(up.to)) {
         this.sub = this.subFor(up.to, up);
         await this.loadCompat(up.to, at, wasPlaying);
@@ -510,17 +600,29 @@ export class HandoffEngine {
       s.volume = 1;
       this.show(s);
       this.hide(a);
-      if (wasPlaying) await s.play();
+      const play = this.swap?.play ?? wasPlaying;
+      if (play) await s.play();
       this.naturalBreak = null;
       this.offset = 0;
       this.compat = false;
       this.dropHls();
       this.finishSwitch(up, "natural-break", 0, from);
+      if (play !== wasPlaying) this.ev.onPlaying?.(play);
     } catch (err) {
       this.ev.onDebug?.(`natural-break swap failed: ${(err as Error).message}`);
       this.resetStandby();
+      // The TV paused the film when the other copy started loading: carry on with it.
+      // Play first, then do the skip (below): it ignores a jump while handing the video back.
+      if (this.swap && !this.destroyed) {
+        this.naturalBreak = this.pending = null; // don't interrupt again for a copy that won't load
+        this.swap.seek ??= target ?? null;
+        if (this.swap.play) await before.play().catch(() => this.ev.onPlaying?.(false));
+      }
     } finally {
       this.busy = false;
+      const seek = this.swap?.seek ?? null;
+      this.swap = null;
+      if (seek !== null && !this.destroyed) this.seekTo(this.variantId === up.to.variantId ? up.a * seek + up.b : seek);
     }
   }
 
@@ -552,6 +654,10 @@ export class HandoffEngine {
     for (const t of Array.from(s.querySelectorAll("track"))) t.remove();
     s.pause();
     s.playbackRate = 1;
+    if (this.opts.tv && s.getAttribute("src")) {
+      s.removeAttribute("src"); // or it keeps the TV's only video slot
+      s.load();
+    }
     this.hide(s);
   }
 

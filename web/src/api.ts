@@ -51,6 +51,8 @@ export const api = {
   play: (id: number) => req<PlayStatus>("POST", `/api/titles/${id}/play`),
   playStatus: (id: number) => req<PlayStatus>("GET", `/api/titles/${id}/play`),
   cancelPlay: (id: number) => req<{ ok: true }>("DELETE", `/api/titles/${id}/play`),
+  /** Where the TV can jump to around `t` seconds in a copy. */
+  keyframes: (variantId: string, t: number) => req<{ before: number; after: number | null }>("GET", `/api/stream/${encodeURIComponent(variantId)}/keyframes?t=${t.toFixed(3)}`),
   upgrade: (id: number, fromVariantId: string) => req<UpgradeReady | null>("GET", `/api/titles/${id}/upgrade?from=${encodeURIComponent(fromVariantId)}`),
   refreshUpgrade: (id: number, body: { fromVariantId: string; toVariantId: string; positionS: number }) => req("POST", `/api/titles/${id}/upgrade/refresh`, body),
   fallback: (variantId: string) => req<{ state: string; url?: string; kind?: "hls" }>("POST", `/api/variants/${variantId}/fallback`),
