@@ -54,6 +54,7 @@ export function Search() {
           </FocusGroup>
         </div>
         <div className="min-w-0 flex-1">
+          {debounced && isFetching && !data?.length && <div className="pb-6 text-2xl text-white/50" data-testid="search-pending">Searching…</div>}
           {!debounced && <div className="pt-10 text-2xl text-white/50">Search every movie. chill finds a copy in the background.</div>}
           {debounced && !isFetching && data?.length === 0 && !shows.data?.length && !people.data?.length && <div className="pt-10 text-2xl text-white/60">Nothing matches "{debounced}".</div>}
           {/* Movies first; TV shows after them. */}

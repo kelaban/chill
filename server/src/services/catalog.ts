@@ -54,6 +54,10 @@ export async function genres(ctx: Ctx) {
  * returns IMDb ids, which the catalog resolves. Finds what catalog search
  * misses (Cinemeta's fuzzy search can't find "Sintel") and guarantees there is
  * something to play. Cached 12 h per query, like every chill.institute search.
+ *
+ * Search never waits on it for long (CHILL_SEARCH_BUDGET_MS): a slow or busy
+ * chill.institute used to stall movie search entirely while TV search (catalog
+ * only) kept working. A late answer still lands in the cache for next time.
  */
 async function titlesWithReleases(ctx: Ctx, query: string): Promise<TmdbMovie[]> {
   if (query.length < 3) return [];
@@ -67,14 +71,21 @@ async function titlesWithReleases(ctx: Ctx, query: string): Promise<TmdbMovie[]>
   return found.filter((m): m is TmdbMovie => !!m);
 }
 
+export const CHILL_SEARCH_BUDGET_MS = 2500;
+
 export async function search(ctx: Ctx, q: string): Promise<TitleSummary[]> {
   const query = q.trim();
   if (!query) return [];
-  const [fromCatalog, fromReleases, person] = await Promise.all([
+  const [fromCatalog, person] = await Promise.all([
     cached(ctx.db, `${src(ctx)}:search:${query.toLowerCase()}`, H, ctx.clock.now(), () => ctx.svc.tmdb.search(query)).catch(() => [] as TmdbMovie[]),
-    titlesWithReleases(ctx, query),
     namedPerson(ctx, query),
   ]);
+  // Ask chill.institute only when the catalog has nothing that starts with the
+  // query: typing "american graf" already found American Graffiti, and the
+  // on-screen keyboard sends a search per letter.
+  const nqp = normalizeTitle(query);
+  const catalogHasIt = fromCatalog.some((m) => normalizeTitle(m.title).startsWith(nqp)) || !!person;
+  const fromReleases = catalogHasIt ? [] : await withinBudget(titlesWithReleases(ctx, query), CHILL_SEARCH_BUDGET_MS, [] as TmdbMovie[]);
   // Keep the providers' relevance order; exact title matches first, then films
   // with releases, then the rest. De-duplicated by id. A search that names a
   // person ("denis villeneuve") leads with their films; one that only might
@@ -89,9 +100,9 @@ export async function search(ctx: Ctx, q: string): Promise<TitleSummary[]> {
   const merged = new Map<number, TmdbMovie>();
   for (const m of order) if (!merged.has(m.id)) merged.set(m.id, m);
   const results = [...merged.values()].filter((m) => m.poster_path).map(toSummary);
-  // Pre-warm release search for the likeliest picks, so their detail pages
-  // already know whether something is playable. Cached 12 h; low priority.
-  for (const r of results.slice(0, 3)) ctx.jobs.enqueue("releases.search", { tmdbId: r.tmdbId }, { dedupeKey: `releases.search:${r.tmdbId}`, delayMs: 500 });
+  // Pre-warm release search for exact title matches only (not every partial word
+  // typed), so their detail pages already know whether something is playable.
+  for (const r of results.filter((x) => normalizeTitle(x.title) === nq).slice(0, 2)) ctx.jobs.enqueue("releases.search", { tmdbId: r.tmdbId }, { dedupeKey: `releases.search:${r.tmdbId}`, delayMs: 500 });
   return withReady(results, readySet(ctx));
 }
 
@@ -140,6 +151,13 @@ export async function person(ctx: Ctx, id: number): Promise<PersonDetail | null>
   const d = await personDetail(ctx, id);
   if (!d) return null;
   return { ...personSummary(d), movies: withReady(filmography(d.movie_credits, d.known_for_department, today(ctx)).map(toSummary), readySet(ctx)) };
+}
+
+/** `p`, or `fallback` if it takes longer than `ms` (p keeps running; its cache write still happens). */
+function withinBudget<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)));
+  return Promise.race([p.catch(() => fallback), late]).finally(() => clearTimeout(timer));
 }
 
 /** TMDB detail, cached 7 d, and mirrored into `titles` for the ranker and naming. */

@@ -15,7 +15,7 @@ import { ensureSamples } from "../src/fakes/samples.js";
 import { fakeServices, type FakePutio } from "../src/fakes/services.js";
 import { setLogSink } from "../src/log.js";
 import { fixedGate } from "../src/adapters/catalogGate.js";
-import { home, person, searchPeople, watchOn } from "../src/services/catalog.js";
+import { CHILL_SEARCH_BUDGET_MS, home, person, searchPeople, watchOn } from "../src/services/catalog.js";
 
 // End to end through the HTTP API with fake TMDB / chill.institute / put.io,
 // real SQLite, real ffmpeg (alignment, cut detection, probe) and a real HTTP
@@ -384,6 +384,47 @@ describe("where a film streams", () => {
     const off = { ...ctx, catalog: fixedGate("cinemeta") };
     expect(await watchOn(off, 438631)).toBeNull();
     expect(await watchOn(ctx, 438631)).not.toBeNull();
+  });
+});
+
+describe("movie search doesn't hang on chill.institute", () => {
+  type R = { tmdbId: number; title: string }[];
+  it("asks chill.institute only when the catalog has nothing starting with the query", async () => {
+    const real = ctx.svc.chill.search;
+    let calls = 0;
+    ctx.svc.chill.search = async (q) => (calls++, real(q));
+    try {
+      for (const q of ["inte", "inter", "interst"]) expect((await api<R>("GET", `/api/search?q=${q}`))[0]!.title).toBe("Interstellar");
+      expect(calls).toBe(0); // the on-screen keyboard's letter-by-letter searches stay off chill.institute
+    } finally {
+      ctx.svc.chill.search = real;
+    }
+  });
+
+  it("finds a film only chill.institute knows (the catalog's search missed it)", async () => {
+    const real = ctx.svc.tmdb.search;
+    ctx.svc.tmdb.search = async () => [];
+    try {
+      const r = await api<R>("GET", "/api/search?q=the%20grand%20budapest%20hotel");
+      expect(r.map((x) => x.title)).toContain("The Grand Budapest Hotel");
+    } finally {
+      ctx.svc.tmdb.search = real;
+    }
+  });
+
+  it("answers from the catalog after a short wait when chill.institute is stuck", async () => {
+    const real = ctx.svc.chill.search;
+    ctx.svc.chill.search = () => new Promise(() => {}); // never answers
+    try {
+      const started = Date.now();
+      const r = await api<R>("GET", "/api/search?q=zebra%20crossing%20nowhere");
+      const took = Date.now() - started;
+      expect(r).toEqual([]);
+      expect(took).toBeGreaterThanOrEqual(CHILL_SEARCH_BUDGET_MS - 100);
+      expect(took).toBeLessThan(CHILL_SEARCH_BUDGET_MS + 1500);
+    } finally {
+      ctx.svc.chill.search = real;
+    }
   });
 });
 
