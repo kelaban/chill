@@ -471,15 +471,18 @@ describe("subtitles put.io finds late", () => {
     const from = t + 4 * 60_000; // put.io finds them about four minutes in
     ctx.svc.putio.subtitles = async (id) => (asks++, t < from ? [] : realSubs(id));
     ctx.svc.chill.search = (q) => (q.startsWith("Drive") ? only1080(q, realSearch) : realSearch(q)); // one copy only
-    const tracks = (v: string) => ctx.db.prepare("SELECT language FROM subtitles WHERE variant_id = ?").pluck().all(v) as string[];
+    const tracks = (v: string) => ctx.db.prepare("SELECT language FROM subtitles WHERE variant_id = ? AND source = 'putio'").pluck().all(v) as string[];
+    const open = (v: string) => ctx.db.prepare("SELECT label FROM subtitles WHERE variant_id = ? AND source = 'opensubtitles'").pluck().all(v) as string[];
     try {
       const playing = await startWatching(DRIVE);
       expect(tracks(playing)).toEqual([]);
+      expect(open(playing)).toEqual(["English · OpenSubtitles"]); // meanwhile, the open source fills in
       const before = asks;
       events.length = 0;
       await keepWatching(DRIVE, playing, 6);
       expect(asks).toBe(before + 1); // the 5-minute retry
       expect(tracks(playing)).toContain("en");
+      expect(open(playing)).toEqual([]); // put.io's own English replaces it
       expect(events.some((e) => e.type === "subtitles" && e.tmdbId === DRIVE && e.variantId === playing)).toBe(true);
     } finally {
       ctx.svc.putio.subtitles = realSubs;
@@ -528,6 +531,50 @@ describe("subtitles put.io finds late", () => {
       ctx.svc.chill.search = realSearch;
       await api("DELETE", `/api/titles/${SICARIO}/play`);
     }
+  });
+});
+
+describe("open subtitles (keyless) when a copy has no English", () => {
+  it("adds the best open file, serves it as WebVTT, and syncs it to the home copy's speech", async () => {
+    const PRISONERS = 146233;
+    const realSubs = ctx.svc.putio.subtitles.bind(ctx.svc.putio);
+    const realList = ctx.svc.subs!.list.bind(ctx.svc.subs);
+    const asked: unknown[] = [];
+    const realSearch = ctx.svc.chill.search;
+    ctx.svc.putio.subtitles = async () => []; // put.io never has any for this one
+    ctx.svc.subs!.list = async (q) => (asked.push(q), realList(q));
+    // One copy (the 1080p one has no subtitles inside), so it's the one copied home.
+    ctx.svc.chill.search = (q) => (q.startsWith("Prisoners") ? realSearch(q).then((rs) => rs.filter((r) => r.info?.resolution !== "2160p")) : realSearch(q));
+    try {
+      await api("POST", `/api/titles/${PRISONERS}/play`);
+      await advance(60_000, 2000);
+      const st = await api<PlayStatus>("GET", `/api/titles/${PRISONERS}/play`);
+      const os = st.stream!.subtitles.find((x) => x.label === "English · OpenSubtitles");
+      expect(os).toBeTruthy();
+      expect(asked[0]).toMatchObject({ imdbId: "tt1392214" });
+      const vtt = await (await fetch(base + os!.url)).text();
+      expect(vtt).toMatch(/^WEBVTT/);
+      expect(vtt).toContain("[OS]");
+      // The home copy was fingerprinted for the lookup, and its open file got a sync attempt.
+      const home = ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ? AND location = 'local'").pluck().get(PRISONERS) as string;
+      expect(asked.some((q) => !!(q as { hash?: unknown }).hash)).toBe(true);
+      const row = ctx.db.prepare("SELECT sync_state FROM subtitles WHERE variant_id = ? AND source = 'opensubtitles'").get(home) as { sync_state: string | null };
+      expect(["synced", "unsure"]).toContain(row.sync_state);
+    } finally {
+      ctx.svc.putio.subtitles = realSubs;
+      ctx.svc.subs!.list = realList;
+      ctx.svc.chill.search = realSearch;
+      await api("DELETE", `/api/titles/${PRISONERS}/play`);
+    }
+  });
+
+  it("isn't used when the copy has English of its own", () => {
+    const both = ctx.db
+      .prepare("SELECT COUNT(*) FROM subtitles o WHERE o.source = 'opensubtitles' AND EXISTS (SELECT 1 FROM subtitles s WHERE s.variant_id = o.variant_id AND s.source != 'opensubtitles' AND s.language = 'en')")
+      .pluck()
+      .get();
+    expect(both).toBe(0);
+    expect(ctx.db.prepare("SELECT COUNT(*) FROM subtitles WHERE source != 'opensubtitles' AND language = 'en'").pluck().get()).toBeGreaterThan(0);
   });
 });
 

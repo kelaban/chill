@@ -1,6 +1,7 @@
 import path from "node:path";
 import { chillClient } from "./adapters/chill.js";
 import { putioClient } from "./adapters/putio.js";
+import { opensubtitlesClient } from "./adapters/opensubtitles.js";
 import { tmdbClient } from "./adapters/tmdb.js";
 import { cinemetaClient, type IdStore } from "./adapters/cinemeta.js";
 import { fixedGate, gatedCatalog, type CatalogGate } from "./adapters/catalogGate.js";
@@ -71,7 +72,7 @@ export async function boot(cfg: Config, o: BootOptions = {}): Promise<Ctx> {
       gate = fixedGate("cinemeta");
       log.info("catalog", { source: "cinemeta", tmdb: "off (TMDB_TOKEN not set)" });
     }
-    svc = { tmdb: catalog, chill: chillClient(cfg.chillToken), putio: putioClient(cfg.putioToken) };
+    svc = { tmdb: catalog, chill: chillClient(cfg.chillToken), putio: putioClient(cfg.putioToken), subs: opensubtitlesClient() };
   }
   const ctx: Ctx = { cfg, db, svc, catalog: gate, jobs: new Jobs(db, clock), bus: new EventBus(), clock, fake, selfBase };
   registerReleaseJobs(ctx);

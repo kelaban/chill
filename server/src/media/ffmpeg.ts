@@ -38,6 +38,8 @@ export interface Probe {
   audioCodec: string | null;
   width: number | null;
   height: number | null;
+  /** Frames per second of the video, when known. */
+  fps?: number | null;
   dynamicRange: DynamicRange;
   audioChannels: number | null;
   /** Subtitle streams, in order (`index` is N in `-map 0:s:N`). */
@@ -58,6 +60,14 @@ export interface ProbeSubtitle {
 
 const TEXT_SUB_CODECS = new Set(["subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "tx3g"]);
 
+/** "24000/1001" → 23.976. */
+function rate(r: unknown): number | null {
+  const m = /^(\d+)\/(\d+)$/.exec(String(r ?? ""));
+  if (!m || !Number(m[2])) return null;
+  const v = Number(m[1]) / Number(m[2]);
+  return v > 1 && v < 200 ? Math.round(v * 1000) / 1000 : null;
+}
+
 export async function probe(input: string): Promise<Probe> {
   const { stdout } = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", input], { timeoutMs: 60_000 });
   const j = JSON.parse(stdout.toString()) as { format?: any; streams?: any[] };
@@ -73,6 +83,7 @@ export async function probe(input: string): Promise<Probe> {
     audioCodec: a?.codec_name ?? null,
     width: v?.width ?? null,
     height: v?.height ?? null,
+    fps: rate(v?.avg_frame_rate) ?? rate(v?.r_frame_rate),
     dynamicRange: dovi ? "DV" : pq ? "HDR10" : "SDR",
     audioChannels: a?.channels ?? null,
     subtitles: subs.map((s, index) => {
@@ -93,10 +104,10 @@ export async function probe(input: string): Promise<Probe> {
 }
 
 /** Mono float PCM at `rate` Hz for [startS, startS + durS). */
-export async function extractPcm(input: string, startS: number, durS: number, rate = 8000): Promise<Float32Array> {
+export async function extractPcm(input: string, startS: number, durS: number, rate = 8000, filter?: string): Promise<Float32Array> {
   const { stdout } = await run(
     "ffmpeg",
-    ["-v", "error", "-ss", String(Math.max(0, startS)), "-t", String(durS), "-i", input, "-vn", "-ac", "1", "-ar", String(rate), "-f", "f32le", "pipe:1"],
+    ["-v", "error", "-ss", String(Math.max(0, startS)), "-t", String(durS), "-i", input, "-vn", "-ac", "1", ...(filter ? ["-af", filter] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"],
     { timeoutMs: 120_000 },
   );
   // Copy into an aligned buffer.

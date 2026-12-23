@@ -3,7 +3,9 @@ import path from "node:path";
 import type { SubtitleTrack } from "@chill/shared";
 import { newId, type Ctx } from "../context.js";
 import { factsFromName, langName, normalizeLang, parseCues, pickSubtitle, toVtt, type Remembered } from "../domain/subtitles.js";
-import { extractSubtitle, runProcess, type Probe } from "../media/ffmpeg.js";
+import { extractPcm, extractSubtitle, runProcess, type Probe } from "../media/ffmpeg.js";
+import { OS_HASH_CHUNK, openSubtitlesHash, pickExternal, speechEnvelope, syncToSpeech } from "../domain/subsync.js";
+import { cached } from "../db.js";
 import { log } from "../log.js";
 import type { VariantRow } from "./storage.js";
 
@@ -16,7 +18,7 @@ import type { VariantRow } from "./storage.js";
 interface Row {
   id: string;
   variant_id: string;
-  source: "putio" | "sidecar" | "embedded";
+  source: "putio" | "sidecar" | "embedded" | "opensubtitles";
   ref: string;
   language: string | null;
   label: string;
@@ -24,6 +26,9 @@ interface Row {
   sdh: number;
   codec: string | null;
   rank: number;
+  sync_scale?: number | null;
+  sync_shift?: number | null;
+  sync_state?: "synced" | "hash" | "unsure" | null;
 }
 
 const SIDE_EXT = /\.(srt|vtt|ass|ssa)$/i;
@@ -38,7 +43,11 @@ function rowsFor(ctx: Ctx, variantId: string): Row[] {
   return ctx.db.prepare("SELECT * FROM subtitles WHERE variant_id = ? ORDER BY rank, language, forced, sdh, id").all(variantId) as Row[];
 }
 
-const toDto = (r: Row): SubtitleTrack => ({ id: r.id, language: r.language, label: r.label, forced: !!r.forced, sdh: !!r.sdh, url: `/api/subtitles/${r.id}.vtt` });
+// The URL changes once an open-source file is synced, so the player fetches the synced text.
+const toDto = (r: Row): SubtitleTrack => ({
+  id: r.id, language: r.language, label: r.label, forced: !!r.forced, sdh: !!r.sdh,
+  url: `/api/subtitles/${r.id}.vtt${r.source === "opensubtitles" && r.sync_state ? `?sync=${r.sync_state}` : ""}`,
+});
 
 export function tracksFor(ctx: Ctx, variantId: string): SubtitleTrack[] {
   return rowsFor(ctx, variantId).map(toDto);
@@ -57,7 +66,7 @@ const RECHECK_MS = 5 * 60_000;
 /** Should this copy's subtitles be looked for (again)? */
 export function subtitlesNeedCheck(ctx: Ctx, variantId: string): boolean {
   const row = ctx.db
-    .prepare("SELECT location, subs_checked_at AS checked, (SELECT COUNT(*) FROM subtitles WHERE variant_id = variants.id) AS n FROM variants WHERE id = ?")
+    .prepare("SELECT location, subs_checked_at AS checked, (SELECT COUNT(*) FROM subtitles WHERE variant_id = variants.id AND source != 'opensubtitles') AS n FROM variants WHERE id = ?")
     .get(variantId) as { location: string; checked: number | null; n: number } | undefined;
   if (!row) return false;
   if (!row.checked) return true;
@@ -97,16 +106,34 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
     }
   }
 
+  const own = found.length;
+  // No English of its own: an open source (OpenSubtitles, keyless) fills in.
+  let external: { url: string; hashMatch: boolean } | null = null;
+  if (!found.some((f) => f.language === PREFERRED_LANGUAGE)) {
+    external = await findExternal(ctx, v).catch((err) => (log.warn("open subtitles unavailable", { variant: v.id, err: String(err) }), null));
+    if (external)
+      found.push({ source: "opensubtitles", ref: external.url, language: PREFERRED_LANGUAGE, label: `${langName(PREFERRED_LANGUAGE)} · OpenSubtitles`, forced: 0, sdh: 0, codec: "srt", rank: 9 });
+  }
+
+  const ids: { id: string; source: string }[] = [];
   ctx.db.transaction(() => {
     ctx.db.prepare("DELETE FROM subtitles WHERE variant_id = ?").run(v.id);
-    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
-    for (const f of found) ins.run(newId("s"), v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now());
+    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at, sync_state, sync_scale, sync_shift) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    for (const f of found) {
+      const id = newId("s");
+      const hash = f.source === "opensubtitles" && external?.hashMatch;
+      ins.run(id, v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now(), hash ? "hash" : null, hash ? 1 : null, hash ? 0 : null);
+      ids.push({ id, source: f.source });
+    }
     ctx.db.prepare("UPDATE variants SET subs_checked_at = ? WHERE id = ?").run(ctx.clock.now(), v.id);
   })();
+  // Timed for another release, maybe: sync it to this copy's speech (home copies only — reading a put.io copy's audio would download it).
+  for (const x of ids) if (x.source === "opensubtitles" && v.location === "local" && !external?.hashMatch) ctx.jobs.enqueue("subtitles.sync", { subtitleId: x.id }, { dedupeKey: `subs-sync:${x.id}` });
   if (found.length) {
-    log.info("subtitles found", { variant: v.id, tracks: found.length });
+    log.info("subtitles found", { variant: v.id, tracks: found.length, own, external: !!external });
     ctx.bus.publish({ type: "subtitles", tmdbId: v.tmdb_id, variantId: v.id });
-  } else if (v.location === "putio") {
+  }
+  if (!own && v.location === "putio") {
     // Nothing from put.io (yet): ask again later. One chain per copy.
     log.info("no subtitles from put.io yet; asking again later", { variant: v.id });
     ctx.jobs.enqueue("subtitles.recheck", { variantId: v.id, since: ctx.clock.now() }, { dedupeKey: `subs-recheck:${v.id}`, delayMs: PUTIO_SUBS_RETRY_AT_MS[0] });
@@ -122,7 +149,11 @@ async function rawVtt(ctx: Ctx, r: Row): Promise<string> {
   const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(r.variant_id) as VariantRow | undefined;
   if (!v) throw Object.assign(new Error("copy is gone"), { status: 404 });
   let text: string;
-  if (r.source === "putio") {
+  if (r.source === "opensubtitles") {
+    const cues = parseCues(await externalText(ctx, r));
+    const synced = r.sync_state === "synced" && r.sync_scale && r.sync_shift !== null && r.sync_shift !== undefined;
+    text = synced ? toVtt(cues, { scale: r.sync_scale!, shift: r.sync_shift! }) : toVtt(cues);
+  } else if (r.source === "putio") {
     text = await ctx.svc.putio.subtitleText(v.putio_file_id!, r.ref, "webvtt");
   } else if (r.source === "sidecar") {
     const abs = path.join(ctx.cfg.libraryDir, r.ref);
@@ -214,17 +245,101 @@ export async function forgetSubtitles(ctx: Ctx, variantId: string): Promise<void
   ctx.db.prepare("DELETE FROM subtitles WHERE variant_id = ?").run(variantId);
 }
 
+// ---- open-source subtitles (OpenSubtitles via Stremio's keyless add-on; DECISIONS D57)
+
+/** The file as published, cached next to the WebVTT (sync re-times it from this). */
+async function externalText(ctx: Ctx, r: Row): Promise<string> {
+  const file = path.join(ctx.cfg.cacheDir, "subs", `${r.id}.src.srt`);
+  if (fs.existsSync(file)) return fs.promises.readFile(file, "utf8");
+  if (!ctx.svc.subs) throw Object.assign(new Error("no open subtitle source"), { status: 404 });
+  const text = await ctx.svc.subs.text(r.ref);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, text);
+  return text;
+}
+
+/** The best English file from the open source for this copy, or null. */
+async function findExternal(ctx: Ctx, v: VariantRow): Promise<{ url: string; hashMatch: boolean } | null> {
+  const subs = ctx.svc.subs;
+  if (!subs) return null;
+  let q: Parameters<typeof subs.list>[0] | null = null;
+  if (v.tmdb_id < 0) {
+    const e = ctx.db.prepare("SELECT show_imdb, season, episode FROM episodes WHERE id = ?").get(-v.tmdb_id) as { show_imdb: string; season: number; episode: number } | undefined;
+    if (e) q = { imdbId: e.show_imdb, episode: { season: e.season, episode: e.episode } };
+  } else {
+    const imdb = ctx.db.prepare("SELECT imdb_id FROM titles WHERE tmdb_id = ?").pluck().get(v.tmdb_id) as string | null | undefined;
+    if (imdb) q = { imdbId: imdb };
+  }
+  if (!q) return null;
+  // A home copy can be fingerprinted cheaply: files timed for exactly it come first.
+  if (v.location === "local" && v.local_path) q.hash = await fileHash(path.join(ctx.cfg.libraryDir, v.local_path)).catch(() => undefined);
+  const key = `subs:list:${q.imdbId}:${q.episode ? `${q.episode.season}x${q.episode.episode}` : ""}:${q.hash?.hash ?? ""}`;
+  const list = await cached(ctx.db, key, 24 * 3_600_000, ctx.clock.now(), () => subs.list(q!));
+  const rel = v.release_id ? (ctx.db.prepare("SELECT info_json FROM releases WHERE id = ? AND tmdb_id = ?").pluck().get(v.release_id, v.tmdb_id) as string | null | undefined) : null;
+  const info = rel ? (JSON.parse(rel) as { group?: string; quality?: string }) : {};
+  const probe = v.probe_json ? (JSON.parse(v.probe_json) as Partial<Probe>) : null;
+  const pick = pickExternal(list, PREFERRED_LANGUAGE, { group: info.group ?? null, quality: info.quality ?? null, fps: probe?.fps ?? null });
+  return pick ? { url: pick.url, hashMatch: pick.hashMatch } : null;
+}
+
+async function fileHash(abs: string): Promise<{ hash: string; size: number }> {
+  const fh = await fs.promises.open(abs, "r");
+  try {
+    const { size } = await fh.stat();
+    const n = Math.min(OS_HASH_CHUNK, size);
+    const head = Buffer.alloc(n), tail = Buffer.alloc(n);
+    await fh.read(head, 0, n, 0);
+    await fh.read(tail, 0, n, Math.max(0, size - n));
+    return { hash: openSubtitlesHash(size, head, tail), size };
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Re-time an open-source file to a home copy's speech: three windows, voice band only. */
+async function syncExternal(ctx: Ctx, subtitleId: string): Promise<void> {
+  const r = ctx.db.prepare("SELECT * FROM subtitles WHERE id = ?").get(subtitleId) as Row | undefined;
+  if (!r || r.source !== "opensubtitles" || r.sync_state) return;
+  const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(r.variant_id) as VariantRow | undefined;
+  if (!v || v.location !== "local" || !v.local_path) return;
+  const abs = path.join(ctx.cfg.libraryDir, v.local_path);
+  const dur = v.duration_s ?? (v.probe_json ? (JSON.parse(v.probe_json) as Partial<Probe>).durationS : null) ?? null;
+  if (!dur || dur < 120) {
+    // Too short to judge (needs three windows of 30 s+): keep the published timing.
+    ctx.db.prepare("UPDATE subtitles SET sync_state = 'unsure' WHERE id = ?").run(r.id);
+    return;
+  }
+  const len = Math.min(240, dur / 5);
+  const rate = 8000;
+  const windows = [];
+  for (const at of [0.2, 0.5, 0.8]) {
+    const startS = Math.max(0, dur * at - len / 2);
+    const pcm = await extractPcm(abs, startS, len, rate, "highpass=f=200,lowpass=f=3400");
+    windows.push({ startS, envelope: speechEnvelope(pcm, rate) });
+  }
+  const cues = parseCues(await externalText(ctx, r));
+  const res = syncToSpeech(cues, windows);
+  ctx.db
+    .prepare("UPDATE subtitles SET sync_state = ?, sync_scale = ?, sync_shift = ? WHERE id = ?")
+    .run(res.confident ? "synced" : "unsure", res.confident ? res.scale : null, res.confident ? res.shift : null, r.id);
+  await fs.promises.rm(cacheFile(ctx, r.id), { force: true }); // rebuilt with the new timing
+  log.info(res.confident ? "open subtitles synced to speech" : "open subtitles left as published", { subtitle: r.id, scale: res.scale, shift: res.shift, peak: Number(res.peak.toFixed(2)), reason: res.reason });
+  ctx.bus.publish({ type: "subtitles", tmdbId: v.tmdb_id, variantId: v.id });
+}
+
 export function registerSubtitleJobs(ctx: Ctx) {
+  ctx.jobs.register("subtitles.sync", async ({ subtitleId }: { subtitleId: string }) => syncExternal(ctx, subtitleId));
   ctx.jobs.register("subtitles.discover", async ({ variantId }: { variantId: string }) => {
     const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(variantId) as VariantRow | undefined;
     if (v) await discover(ctx, v);
   });
   ctx.jobs.register("subtitles.recheck", async ({ variantId, since }: { variantId: string; since: number }) => {
     const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(variantId) as VariantRow | undefined;
-    if (!v || ctx.db.prepare("SELECT 1 FROM subtitles WHERE variant_id = ?").get(v.id)) return; // gone, or found meanwhile
+    const ownTracks = (id: string) => !!ctx.db.prepare("SELECT 1 FROM subtitles WHERE variant_id = ? AND source != 'opensubtitles'").get(id);
+    if (!v || ownTracks(v.id)) return; // gone, or found meanwhile
     ctx.db.prepare("UPDATE variants SET subs_checked_at = NULL WHERE id = ?").run(v.id); // this ask is due: don't wait for RECHECK_MS
     await discover(ctx, v);
-    if (ctx.db.prepare("SELECT 1 FROM subtitles WHERE variant_id = ?").get(v.id)) {
+    if (ownTracks(v.id)) {
       // The home copy of the same release was copied before put.io had these: give it them too.
       const home = ctx.db
         .prepare("SELECT * FROM variants WHERE tmdb_id = ? AND location = 'local' AND release_id IS ? AND NOT EXISTS (SELECT 1 FROM subtitles WHERE variant_id = variants.id)")

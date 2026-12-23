@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChillApi, PutioApi, PutioFile, PutioTransfer, Services, TmdbApi, TmdbCredit, TmdbMovie, TmdbWatchProviders, TvShowInfo } from "../adapters/types.js";
+import type { ChillApi, PutioApi, PutioFile, PutioTransfer, Services, TmdbApi, SubtitlesApi, TmdbCredit, TmdbMovie, TmdbWatchProviders, TvShowInfo } from "../adapters/types.js";
 import { nameMatch } from "../domain/people.js";
 import type { Release } from "../domain/release.js";
 import { normalizeTitle } from "../domain/release.js";
@@ -26,6 +26,18 @@ function fakePeople() {
     id: 9_100_000 + i, name, profile_path: null, known_for_department: "Directing", popularity: credits.length, credits,
     known_for: credits.slice(0, 3).map((c) => ({ media_type: "movie", title: c.title })),
   }));
+}
+
+/** Demo-mode open subtitles: one English file per film, the sample films' lines, tagged "[OS]". */
+export function fakeSubs(): SubtitlesApi {
+  return {
+    async list(q) {
+      return [{ id: `os-${q.imdbId}`, url: `https://fake.subs/${q.imdbId}.srt`, lang: "eng", releaseGroup: null, releaseFormat: "BluRay", fps: 23.976, hashMatch: false, order: 0 }];
+    },
+    async text() {
+      return sampleSubtitles("en", 600, 0, "srt", "[OS]");
+    },
+  };
 }
 
 export function fakeTmdb(): TmdbApi {
@@ -397,5 +409,5 @@ export function fakePutio(opts: {
 }
 
 export function fakeServices(o: Parameters<typeof fakePutio>[0] & { chillLatencyMs?: number }): Services & { putio: FakePutio } {
-  return { tmdb: fakeTmdb(), chill: fakeChill({ mediaUrl: o.mediaUrl, latencyMs: o.chillLatencyMs }), putio: fakePutio(o) };
+  return { tmdb: fakeTmdb(), chill: fakeChill({ mediaUrl: o.mediaUrl, latencyMs: o.chillLatencyMs }), putio: fakePutio(o), subs: fakeSubs() };
 }

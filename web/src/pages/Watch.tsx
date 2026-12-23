@@ -152,6 +152,10 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         const s = st.stream;
         if (!s || s.variantId !== engine.current?.variantId) return;
         setSubs(s.subtitles ?? []);
+        // The track on screen was just synced (its URL changes): reload it with the new timing.
+        const cur = engine.current?.subtitle;
+        const resynced = cur && s.subtitles?.find((x) => x.id === cur.id && x.url !== cur.url);
+        if (resynced) engine.current?.setSubtitle(resynced);
         const def = s.subtitles?.find((x) => x.id === s.subtitleId);
         if (def && !pickedSub.current && !engine.current?.subtitle) engine.current?.setSubtitle(def);
       });

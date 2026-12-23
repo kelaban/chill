@@ -5,6 +5,9 @@ import { tmdbClient } from "../src/adapters/tmdb.js";
 import { gatedCatalog } from "../src/adapters/catalogGate.js";
 import { cinemetaClient } from "../src/adapters/cinemeta.js";
 import { providerServices } from "../src/domain/services.js";
+import { opensubtitlesClient } from "../src/adapters/opensubtitles.js";
+import { pickExternal } from "../src/domain/subsync.js";
+import { parseCues } from "../src/domain/subtitles.js";
 import { HttpError } from "../src/http.js";
 import { rank } from "../src/domain/ranker.js";
 
@@ -75,6 +78,21 @@ describe("TMDB (live)", () => {
     const img = await tmdb.image("w185", d.poster_path!);
     expect(img.contentType).toMatch(/^image\//);
     expect(img.body.length).toBeGreaterThan(1000);
+  });
+});
+
+describe("OpenSubtitles add-on (live, keyless)", () => {
+  it("lists English subtitles for a film and an episode, and serves a parseable file", async () => {
+    const subs = opensubtitlesClient();
+    const film = await subs.list({ imdbId: "tt0069704" }); // American Graffiti
+    const en = film.filter((s) => s.lang === "eng");
+    expect(en.length).toBeGreaterThan(0);
+    const best = pickExternal(film, "en", { group: null, quality: "BluRay", fps: 23.976 })!;
+    const cues = parseCues(await subs.text(best.url));
+    console.log(`OpenSubtitles: ${film.length} files, ${en.length} English; picked ${best.releaseFormat ?? "?"} @ ${best.fps ?? "?"} fps → ${cues.length} cues`);
+    expect(cues.length).toBeGreaterThan(200);
+    const ep = await subs.list({ imdbId: "tt0903747", episode: { season: 1, episode: 2 } }); // Breaking Bad S1E2
+    expect(ep.some((s) => s.lang === "eng")).toBe(true);
   });
 });
 

@@ -195,8 +195,31 @@ export interface ChillApi {
   startConversion(fileId: number): Promise<"pending" | "unavailable">;
 }
 
+/** A subtitle file from an open source (OpenSubtitles), as listed. */
+export interface ExternalSubtitle {
+  id: string;
+  url: string;
+  /** As the source gives it ("eng"). */
+  lang: string;
+  releaseGroup: string | null;
+  /** "BluRay", "WEB", "DVD", … */
+  releaseFormat: string | null;
+  fps: number | null;
+  /** Matched by the video file's hash: timed for this exact file. */
+  hashMatch: boolean;
+  /** The source's own order (best first). */
+  order: number;
+}
+
+export interface SubtitlesApi {
+  list(q: { imdbId: string; episode?: { season: number; episode: number }; hash?: { hash: string; size: number } }): Promise<ExternalSubtitle[]>;
+  text(url: string): Promise<string>;
+}
+
 export interface Services {
   tmdb: TmdbApi;
   chill: ChillApi;
   putio: PutioApi;
+  /** Open subtitle source, used when a copy has no English track of its own. Optional: absent in some tests. */
+  subs?: SubtitlesApi;
 }

@@ -248,6 +248,9 @@ GET    /img/:size/:path              TMDB image proxy with a disk cache
   `GET /v2/files/list`, `GET /v2/files/:id/url`, `GET /v2/files/:id/hls/media.m3u8`,
   `POST|GET /v2/files/:id/mp4`, `GET /v2/files/:id/subtitles`,
   `POST /v2/files/delete`, `GET /v2/account/info` (disk quota).
+- **Open subtitles** (`adapters/opensubtitles.ts`, `domain/subsync.ts`): when a
+  copy has no English track, Stremio's keyless OpenSubtitles add-on supplies one;
+  home copies get it synced to their speech (`subtitles.sync`). DECISIONS D57.
 - **Background upgrade search** (`releases.upgrade-search`, durable): after Play,
   chill.institute is searched again at 3 / 15 / 45 / 120 min until an upgrade is
   planned; Play/Resume of a copy on hand restarts it. DECISIONS D55.
