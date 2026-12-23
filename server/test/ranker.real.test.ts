@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isUpscaled, languageOk, matchesTitle, needsUpgrade, rank } from "../src/domain/ranker.js";
+import { isUpscaled, languageOk, matchesTitle, needsUpgrade, pickUpgrade, rank } from "../src/domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../src/domain/release.js";
 
 // Real chill.institute search results for 20 films, recorded 2026-11-16 with
@@ -67,9 +67,8 @@ describe("ranker on real chill.institute results", () => {
       fixtures.map((fx) => {
         const r = rank({ title: fx.title, year: fx.year, imdbId: fx.imdbId, originalLanguage: ORIGINAL_LANGUAGE[fx.slug] ?? "en", runtimeMin: RUNTIME[fx.slug] }, fx.results);
         const i = r.instant[0];
-        const t = r.target[0];
         // Mirrors acquirer.planTarget: an upgrade only when it's actually better.
-        const up = t && i && needsUpgrade(i, t, undefined, undefined, RUNTIME[fx.slug]) ? t : null;
+        const up = i ? pickUpgrade(i, r.target, undefined, undefined, RUNTIME[fx.slug]) : null;
         const seamless = !up || !i ? null : up.facts.dynamicRange === i.facts.dynamicRange;
         return [fx.query, { instant: i ? `${releaseLabel(i.release)} · ${i.release.seeders} seeders` : null, upgrade: up ? releaseLabel(up.release) : null, seamless }];
       }),
@@ -106,11 +105,20 @@ describe("American Graffiti (live, 2026-12-23): the upgrade is the real UHD Blu-
     expect(needsUpgrade(have, r.target[0]!, undefined, undefined, 112)).toBe(true);
     expect(needsUpgrade(have, r.target.find((s) => s.facts.resolution === 1080)!, undefined, undefined, 112)).toBe(true);
   });
+  it("without the 4K copies, a 1080p Blu-ray replaces the WEBRip, never the other way round or with a smaller file", () => {
+    const web = r.instant.find((s) => s.facts.source === "webrip" && s.facts.resolution === 1080)!;
+    const blu = pickUpgrade(web, r.target.filter((s) => s.facts.resolution === 1080))!;
+    expect(blu.facts.source).toBe("bluray");
+    expect(blu.release.sizeBytes).toBeGreaterThanOrEqual(web.release.sizeBytes * 0.9);
+    expect(needsUpgrade(blu, web)).toBe(false);
+    expect(needsUpgrade(web, { ...blu, release: { ...blu.release, sizeBytes: web.release.sizeBytes / 2 } })).toBe(false);
+  });
   it.each([
     ["American Graffiti (1973) 2160p AI Upscaled BluRay 60FPS H265 MultiSubs_Marjenbo", true],
     ["American Graffiti 1973 Bluray 2160p Ai Upscaled 60fps Marjenbo", true],
     ["Film.1999.2160p.UPSCALED.SDR.x265", true],
     ["Film 2001 2160p AI frame interpolated 60fps", true],
+    ["American Graffiti 1973 1080p BluRay 30FPS RIFE H264 SDR AC3 Marjenbo", true],
     ["Gemini.Man.2019.2160p.60fps.HDR10.BluRay", false],
     ["American Graffiti 1973 UHD BluRay 2160p HDR10 HEVC DTS HD MA 5 1", false],
   ])("%s → upscaled: %s", (rawTitle, want) => expect(isUpscaled({ rawTitle } as Release)).toBe(want));

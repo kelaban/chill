@@ -466,6 +466,101 @@ describe("the upgrade keeps being looked for in the background", () => {
   });
 });
 
+describe("an upgrade that fails or stalls moves on to the next release (D59)", () => {
+  const fakeP = () => ctx.svc.putio as FakePutio;
+  const targets = (id: number) => ctx.db.prepare("SELECT id, state, release_id, message FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' ORDER BY id").all(id) as { id: number; state: string; release_id: string; message: string | null }[];
+  const transfer = (id: number, key: string) => fakeP().state().transfers.find((x) => x.name === `${id}.${key}`);
+  const HOUR = 3_600_000;
+  const first4k = async (id: number) => {
+    await api("POST", `/api/titles/${id}/play`);
+    await advance(2000);
+    const key = targets(id)[0]!.release_id.replace(/^\d+-/, "");
+    return { key, tr: transfer(id, key)! };
+  };
+
+  it("a dead link: the next 4K copy starts within seconds, and arrives", async () => {
+    const ID = 157336;
+    const { key, tr } = await first4k(ID);
+    tr.cancelled = true; // put.io reports ERROR, as it does for a link it can't fetch
+    await advance(10_000);
+    const [a, b] = targets(ID);
+    expect(a).toMatchObject({ state: "failed" });
+    expect(b!.release_id).toMatch(/^157336-2160/);
+    expect(b!.release_id).not.toBe(`${ID}-${key}`);
+    await advance(40_000);
+    expect(targets(ID)[1]!.state).toBe("ready");
+    await api("DELETE", `/api/titles/${ID}/play`);
+  });
+
+  it("put.io refusing the link outright counts as a failure too", async () => {
+    const ID = 155;
+    const real = fakeP().addTransfer;
+    let refused = 0;
+    fakeP().addTransfer = async (link, folder) => {
+      if (/2160/.test(link) && !refused++) throw Object.assign(new Error("put.io /transfers/add → HTTP 400"), { status: 400 });
+      return real(link, folder);
+    };
+    try {
+      await api("POST", `/api/titles/${ID}/play`);
+      await advance(5000);
+      expect(targets(ID).map((x) => x.state)).toEqual(["failed", "transferring"]);
+    } finally {
+      fakeP().addTransfer = real;
+      await api("DELETE", `/api/titles/${ID}/play`);
+    }
+  });
+
+  it("stuck at 0 %: gives way after 15 minutes, but the last one left is kept waiting for", async () => {
+    const ID = 335984;
+    const { tr } = await first4k(ID);
+    tr.durationMs = 10_000 * HOUR;
+    await advance(10 * 60_000, 20_000);
+    expect(targets(ID)).toHaveLength(1);
+    await advance(6 * 60_000, 5000);
+    expect(targets(ID)[0]).toMatchObject({ state: "failed", message: "Stalled" });
+    expect(tr.cancelled).toBe(true);
+    const second = targets(ID)[1]!;
+    expect(second.release_id).toMatch(/^335984-2160/);
+    if (second.state === "transferring") {
+      transfer(ID, second.release_id.replace(/^\d+-/, ""))!.durationMs = 10_000 * HOUR;
+      await advance(HOUR, 60_000);
+      expect(targets(ID)).toHaveLength(2); // nothing else to try: keep waiting
+      expect(targets(ID)[1]!.state).toBe("transferring");
+    }
+    await api("DELETE", `/api/titles/${ID}/play`);
+  });
+
+  it("a 1080p Blu-ray replaces a 1080p WEBRip, and a 4K copy found later still replaces that", async () => {
+    const ID = 329865;
+    const real = ctx.svc.chill.search;
+    let has4k = false;
+    const title = (await api<{ title: string }>("GET", `/api/titles/${ID}`)).title;
+    ctx.svc.chill.search = async (q) => {
+      const rs = await real(q);
+      if (!q.startsWith(title)) return rs;
+      return rs
+        .filter((r) => r.id === `${ID}-1080hdr` || r.id === `${ID}-1080` || (has4k && r.id === `${ID}-2160hdr`))
+        .map((r) => (r.id === `${ID}-1080hdr` ? { ...r, info: { ...r.info!, quality: "WEBRip", hdr: undefined } } : r.id === `${ID}-1080` ? { ...r, seeders: 6, info: { ...r.info!, quality: "BluRay" } } : r));
+    };
+    try {
+      await api("POST", `/api/titles/${ID}/play`);
+      await advance(2000);
+      expect(ctx.db.prepare("SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'instant'").pluck().get(ID)).toBe(`${ID}-1080hdr`);
+      expect(targets(ID).map((x) => x.release_id)).toEqual([`${ID}-1080`]);
+      has4k = true;
+      await advance(60_000, 5000);
+      const playing = () => api<PlayStatus>("GET", `/api/titles/${ID}/play`).then((st) => ctx.db.prepare("SELECT release_id FROM variants WHERE id = ?").pluck().get(st.stream!.variantId));
+      expect(await playing()).toBe(`${ID}-1080`);
+      await advance(4 * 60_000, 5000);
+      expect(targets(ID).map((x) => x.release_id)).toEqual([`${ID}-1080`, `${ID}-2160hdr`]);
+      expect(await playing()).toBe(`${ID}-2160hdr`);
+    } finally {
+      ctx.svc.chill.search = real;
+      await api("DELETE", `/api/titles/${ID}/play`);
+    }
+  });
+});
+
 describe("subtitles put.io finds late", () => {
   // Like the player: heartbeat from the moment the fast copy is ready, so it stays
   // on put.io while it plays and can be asked again. Returns the playing copy.

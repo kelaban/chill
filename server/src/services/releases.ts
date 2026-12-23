@@ -1,6 +1,6 @@
 import type { Availability } from "@chill/shared";
 import type { Ctx } from "../context.js";
-import { DEFAULT_DEVICE, DEFAULT_PROFILE, needsUpgrade, rank, type DeviceCaps, type QualityProfile, type Ranking } from "../domain/ranker.js";
+import { DEFAULT_DEVICE, DEFAULT_PROFILE, pickUpgrade, rank, type DeviceCaps, type QualityProfile, type Ranking } from "../domain/ranker.js";
 import { releaseLabel, type Release } from "../domain/release.js";
 import { titleServices } from "../domain/services.js";
 import { getSetting } from "../db.js";
@@ -93,8 +93,7 @@ export function availability(ctx: Ctx, tmdbId: number): Availability {
   const r = rank({ title: row.title, originalTitle: row.original_title, year: row.year, imdbId: row.imdb_id, runtimeMin: row.runtime_min }, load(ctx, tmdbId), qualityProfile(ctx), deviceCaps(ctx));
   const top = r.instant[0];
   if (!top) return { state: "none" };
-  const t = r.target[0];
-  const upgrade = t && needsUpgrade(top, t, qualityProfile(ctx), deviceCaps(ctx), row.runtime_min) ? t : null;
+  const upgrade = pickUpgrade(top, r.target, qualityProfile(ctx), deviceCaps(ctx), row.runtime_min);
   return { state: "available", instantLabel: releaseLabel(top.release), targetLabel: upgrade ? releaseLabel(upgrade.release) : null, releases: r.instant.length, services };
 }
 

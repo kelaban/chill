@@ -2,7 +2,7 @@ import type { PlayStatus, StreamInfo } from "@chill/shared";
 import type { PutioFile } from "../adapters/types.js";
 import { newId, putioFolder, type Ctx } from "../context.js";
 import { mapPosition, selectVariant, type PlayableVariant } from "../domain/playback.js";
-import { isUpscaled, needsUpgrade, type Scored } from "../domain/ranker.js";
+import { isUpscaled, pickUpgrade, type Scored } from "../domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
@@ -25,12 +25,22 @@ export interface AcqRow {
   message: string | null;
   races: number | null;
   attempts: number;
+  /** When `percent` last went up. */
+  progress_at?: number | null;
   created_at: number;
   updated_at: number;
 }
 
 const ACTIVE = "('searching','queued','transferring')";
 const MAX_CANDIDATES = 3;
+/** How many releases an upgrade may try per film per day. */
+const MAX_UPGRADE_TRIES = 5;
+/** A failed release may be tried again after this. */
+const FAILED_FOR_MS = 24 * 3_600_000;
+/** An upgrade that hasn't started, or hasn't moved 1 %, for this long gives way to the next release, if there is one. */
+export const UPGRADE_STALL_MS = { notStarted: 15 * 60_000, moving: 45 * 60_000 };
+/** Older than this, a search's `https` download links may have died: search again first. */
+const LINKS_FRESH_MS = 10 * 60_000;
 
 const acq = (ctx: Ctx, id: number) => ctx.db.prepare("SELECT * FROM acquisitions WHERE id = ?").get(id) as AcqRow | undefined;
 
@@ -167,11 +177,32 @@ function upscaledCopy(ctx: Ctx, v: VariantRow): boolean {
   return !!rel && isUpscaled(rel);
 }
 
-/** An upgrade is downloading, or already here (an AI upscale doesn't count). */
+const activeTarget = (ctx: Ctx, tmdbId: number) =>
+  ctx.db.prepare(`SELECT * FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(tmdbId) as AcqRow | undefined;
+
+/**
+ * An upgrade at the wanted resolution is downloading, or already here. A 1080p
+ * one (Blu-ray over WEBRip, D59) doesn't end the search for 4K, and an AI
+ * upscale doesn't count.
+ */
 function hasUpgrade(ctx: Ctx, tmdbId: number): boolean {
-  if (ctx.db.prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(tmdbId)) return true;
+  const want = qualityProfile(ctx).target.resolution;
+  const a = activeTarget(ctx, tmdbId);
+  if (a) {
+    const rel = a.release_id ? releaseById(ctx, tmdbId, a.release_id) : null;
+    if (!rel || (factsOf(rel).resolution ?? 0) >= want) return true;
+  }
   const targets = ctx.db.prepare("SELECT * FROM variants WHERE tmdb_id = ? AND quality = 'target'").all(tmdbId) as VariantRow[];
-  return targets.some((v) => !upscaledCopy(ctx, v));
+  return targets.some((v) => (v.resolution ?? 0) >= want && !upscaledCopy(ctx, v));
+}
+
+/** The copy an upgrade has to beat: the one on hand, or the fast copy on its way. */
+function copyToBeat(ctx: Ctx, tmdbId: number): { found: boolean; pick: Scored | null } {
+  const best = bestVariant(ctx, tmdbId);
+  const coming = ctx.db.prepare(`SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'instant' AND state IN ${ACTIVE} ORDER BY id DESC LIMIT 1`).pluck().get(tmdbId) as string | undefined;
+  const id = best?.release_id ?? coming;
+  const rel = id ? releaseById(ctx, tmdbId, id) : null;
+  return { found: !!best || !!coming, pick: rel ? { release: rel, facts: factsOf(rel), score: 0 } : null };
 }
 
 const MIN = 60_000;
@@ -207,7 +238,7 @@ async function abandon(ctx: Ctx, a: AcqRow, state: "cancelled" | "failed", messa
 
 function excludedReleases(ctx: Ctx, tmdbId: number): Set<string> {
   return new Set(
-    ctx.db.prepare("SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND state IN ('failed') AND release_id IS NOT NULL").pluck().all(tmdbId) as string[],
+    ctx.db.prepare("SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND state = 'failed' AND release_id IS NOT NULL AND updated_at > ?").pluck().all(tmdbId, ctx.clock.now() - FAILED_FOR_MS) as string[],
   );
 }
 
@@ -218,23 +249,31 @@ async function preferredFor(ctx: Ctx, tmdbId: number) {
   return ws ? { releaseId: ws.last_release_id, edition: ws.last_edition } : undefined;
 }
 
-/** Plan the target acquisition for a title given the copy we have/will have. */
-async function planTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null) {
-  if (tmdbId < 0) return; // episodes: one copy each, no 4K upgrade (DECISIONS D42)
-  const exists = ctx.db.prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(tmdbId);
-  if (exists) return;
+/** The next release worth fetching as the upgrade, skipping ones that failed lately. */
+async function nextTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null, skip?: string | null): Promise<Scored | null> {
+  const tries = ctx.db
+    .prepare("SELECT COUNT(DISTINCT release_id) FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state = 'failed' AND updated_at > ?")
+    .pluck()
+    .get(tmdbId, ctx.clock.now() - FAILED_FOR_MS) as number;
+  if (tries + (skip ? 1 : 0) >= MAX_UPGRADE_TRIES) return null;
   // Prefer the same edition (so resume positions line up), but never "the same
   // release": that bonus is for the fast copy, and here it would pin the upgrade
   // to the 1080p copy watched last time.
   const prefer = await preferredFor(ctx, tmdbId);
   const r = await ranking(ctx, tmdbId, prefer ? { edition: prefer.edition } : undefined);
   const excluded = excludedReleases(ctx, tmdbId);
-  const target = r.target.find((s) => !excluded.has(s.release.id));
-  if (!target) return;
+  if (skip) excluded.add(skip);
   const runtime = ctx.db.prepare("SELECT runtime_min FROM titles WHERE tmdb_id = ?").pluck().get(tmdbId) as number | null;
-  if (instantPick && !needsUpgrade(instantPick, target, qualityProfile(ctx), deviceCaps(ctx), runtime)) return;
-  const have = variantsFor(ctx, tmdbId).find((v) => v.release_id === target.release.id);
-  if (have) return;
+  const target = pickUpgrade(instantPick, r.target.filter((s) => !excluded.has(s.release.id)), qualityProfile(ctx), deviceCaps(ctx), runtime);
+  if (!target || variantsFor(ctx, tmdbId).some((v) => v.release_id === target.release.id)) return null;
+  return target;
+}
+
+/** Plan the target acquisition for a title given the copy we have/will have. */
+async function planTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null) {
+  if (tmdbId < 0 || activeTarget(ctx, tmdbId)) return; // episodes: one copy each, no 4K upgrade (DECISIONS D42)
+  const target = await nextTarget(ctx, tmdbId, instantPick);
+  if (!target || activeTarget(ctx, tmdbId)) return;
   const id = create(ctx, tmdbId, "target", "queued", { release_id: target.release.id });
   ctx.jobs.enqueue("acquire.start", { acqId: id });
 }
@@ -276,15 +315,10 @@ export function registerAcquireJobs(ctx: Ctx) {
 
   ctx.jobs.register("releases.upgrade-search", async ({ tmdbId, since }: { tmdbId: number; since: number }) => {
     if (hasUpgrade(ctx, tmdbId)) return;
-    // Against the copy being played, or the fast copy still downloading.
-    const best = bestVariant(ctx, tmdbId);
-    const acqRelease = ctx.db.prepare(`SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'instant' AND state IN ${ACTIVE} ORDER BY id DESC LIMIT 1`).pluck().get(tmdbId) as string | undefined;
-    const relId = best?.release_id ?? acqRelease ?? null;
-    if (!best && !acqRelease) return; // nothing here, nothing coming: no upgrade to look for
+    if (!copyToBeat(ctx, tmdbId).found) return; // nothing here, nothing coming: no upgrade to look for
     const last = ctx.db.prepare("SELECT searched_at FROM searches WHERE tmdb_id = ?").pluck().get(tmdbId) as number | undefined;
     if (!last || ctx.clock.now() - last >= FRESH_SEARCH_MS) await searchReleases(ctx, tmdbId, { force: true }).catch((err) => log.warn("upgrade search failed", { tmdbId, err: String(err) }));
-    const rel = relId ? releaseById(ctx, tmdbId, relId) : null;
-    await planTarget(ctx, tmdbId, rel ? { release: rel, facts: factsOf(rel), score: 0 } : null);
+    await planTarget(ctx, tmdbId, copyToBeat(ctx, tmdbId).pick);
     if (hasUpgrade(ctx, tmdbId)) {
       log.info("upgrade found by the background search", { tmdbId, afterMin: Math.round((ctx.clock.now() - since) / MIN) });
       return;
@@ -295,15 +329,14 @@ export function registerAcquireJobs(ctx: Ctx) {
   });
 
   ctx.jobs.register("acquire.plan-target", async ({ tmdbId }: { tmdbId: number }) => {
-    const best = bestVariant(ctx, tmdbId);
-    const rel = best?.release_id ? releaseById(ctx, tmdbId, best.release_id) : null;
-    await planTarget(ctx, tmdbId, rel ? { release: rel, facts: factsOf(rel), score: 0 } : null);
+    const beat = copyToBeat(ctx, tmdbId);
+    if (beat.found) await planTarget(ctx, tmdbId, beat.pick);
   });
 
   ctx.jobs.register("acquire.start", async ({ acqId }: { acqId: number }) => {
     const a = acq(ctx, acqId);
     if (!a || a.state !== "queued" || !a.release_id) return;
-    const rel = releaseById(ctx, a.tmdb_id, a.release_id);
+    let rel = releaseById(ctx, a.tmdb_id, a.release_id);
     if (!rel) throw new PermanentError(`release ${a.release_id} vanished`);
     const room = await admitAndMakeRoom(ctx, "putio", rel.sizeBytes);
     if (!room.ok) {
@@ -312,9 +345,26 @@ export function registerAcquireJobs(ctx: Ctx) {
       publishStorage(ctx);
       return { againInMs: 30_000 };
     }
+    if (a.tier === "target" && /^https?:/i.test(rel.link)) {
+      const searched = ctx.db.prepare("SELECT searched_at FROM searches WHERE tmdb_id = ?").pluck().get(a.tmdb_id) as number | undefined;
+      if (!searched || ctx.clock.now() - searched > LINKS_FRESH_MS) {
+        await searchReleases(ctx, a.tmdb_id, { force: true }).catch((err) => log.warn("refreshing links failed", { acqId, err: String(err) }));
+        rel = releaseById(ctx, a.tmdb_id, a.release_id) ?? rel;
+      }
+    }
     const folder = await putioFolder(ctx);
-    const t = await ctx.svc.putio.addTransfer(rel.link, folder);
-    update(ctx, acqId, { state: "transferring", putio_transfer_id: t.id, percent: t.percentDone, eta_s: t.etaS, message: null });
+    let t;
+    try {
+      t = await ctx.svc.putio.addTransfer(rel.link, folder);
+    } catch (err) {
+      // put.io refuses this link outright: asking again won't help, another release might.
+      if (![400, 404, 422].includes((err as { status?: number }).status ?? 0)) throw err;
+      log.warn("transfer refused", { acqId, status: (err as { status?: number }).status });
+      await abandon(ctx, a, "failed", "put.io refused the link");
+      await retryOrFail(ctx, a);
+      return;
+    }
+    update(ctx, acqId, { state: "transferring", putio_transfer_id: t.id, percent: t.percentDone, eta_s: t.etaS, message: null, progress_at: ctx.clock.now() });
     publish(ctx, a.tmdb_id);
     publishStorage(ctx);
     ctx.jobs.enqueue("acquire.poll", { acqId }, { delayMs: 500 });
@@ -335,7 +385,19 @@ export function registerAcquireJobs(ctx: Ctx) {
     }
     const done = t.status === "COMPLETED" || t.status === "SEEDING" || (t.percentDone >= 100 && t.fileId);
     if (!done) {
-      update(ctx, acqId, { percent: t.percentDone, eta_s: t.etaS });
+      const moved = t.percentDone > (a.percent ?? 0);
+      update(ctx, acqId, { percent: t.percentDone, eta_s: t.etaS, ...(moved ? { progress_at: ctx.clock.now() } : {}) });
+      if (a.tier === "target" && !moved) {
+        const idle = ctx.clock.now() - (a.progress_at ?? a.created_at);
+        const stalled = idle >= (t.percentDone > 0 ? UPGRADE_STALL_MS.moving : UPGRADE_STALL_MS.notStarted);
+        // Only for something else worth having; otherwise keep waiting for this one.
+        if (stalled && (await nextTarget(ctx, a.tmdb_id, copyToBeat(ctx, a.tmdb_id).pick, a.release_id))) {
+          log.info("upgrade stalled; trying the next release", { acqId, percent: t.percentDone, idleMin: Math.round(idle / 60_000) });
+          await abandon(ctx, a, "failed", "Stalled");
+          await retryOrFail(ctx, a);
+          return;
+        }
+      }
       if (a.tier === "instant") {
         publish(ctx, a.tmdb_id);
         maybeRace(ctx, a, t.percentDone);
@@ -418,6 +480,13 @@ export function registerAcquireJobs(ctx: Ctx) {
 
 async function retryOrFail(ctx: Ctx, a: AcqRow) {
   if (a.races) return; // a failed runner-up just drops out
+  if (a.tier === "target") {
+    // The failed row keeps this release out; plan the next one now, and keep looking in case there's none.
+    ctx.jobs.enqueue("acquire.plan-target", { tmdbId: a.tmdb_id }, { dedupeKey: `plan-target:${a.tmdb_id}` });
+    startUpgradeSearch(ctx, a.tmdb_id);
+    publish(ctx, a.tmdb_id);
+    return;
+  }
   if (a.attempts + 1 >= MAX_CANDIDATES) {
     update(ctx, a.id, { state: "failed", message: "Couldn't download any release" });
     publish(ctx, a.tmdb_id);
@@ -426,8 +495,7 @@ async function retryOrFail(ctx: Ctx, a: AcqRow) {
   // Try the next candidate under the same acquisition so the client keeps watching one id.
   update(ctx, a.id, { state: "searching", attempts: a.attempts + 1, putio_transfer_id: null, percent: null, eta_s: null });
   ctx.db.prepare("INSERT INTO acquisitions (tmdb_id, tier, state, release_id, created_at, updated_at) VALUES (?, ?, 'failed', ?, ?, ?)").run(a.tmdb_id, a.tier, a.release_id, ctx.clock.now(), ctx.clock.now());
-  if (a.tier === "instant") ctx.jobs.enqueue("acquire.search", { acqId: a.id });
-  else update(ctx, a.id, { state: "failed", message: "Upgrade failed" });
+  ctx.jobs.enqueue("acquire.search", { acqId: a.id });
   publish(ctx, a.tmdb_id);
 }
 
@@ -454,7 +522,7 @@ export function supersedeLower(ctx: Ctx, tmdbId: number, vid: string) {
   const rank = (v: VariantRow) => (upscaledCopy(ctx, v) ? -1 : (v.resolution ?? 0) * 10 + ({ SDR: 0, HDR10: 1, DV: 2 } as const)[v.dynamic_range]);
   for (const v of variantsFor(ctx, tmdbId)) {
     if (v.id === vid || v.superseded_by) continue;
-    const lower = rank(v) < rank(nv) || (rank(v) === rank(nv) && v.release_id === nv.release_id && v.location === "putio" && nv.location === "local");
+    const lower = rank(v) < rank(nv) || (rank(v) === rank(nv) && v.quality === "instant" && nv.quality === "target") || (rank(v) === rank(nv) && v.release_id === nv.release_id && v.location === "putio" && nv.location === "local");
     if (lower) ctx.db.prepare("UPDATE variants SET superseded_by = ? WHERE id = ?").run(vid, v.id);
   }
 }

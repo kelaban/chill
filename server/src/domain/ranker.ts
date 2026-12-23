@@ -114,7 +114,7 @@ function dropReason(t: TitleFacts, r: Release, f: ReleaseFacts, p: QualityProfil
  * Those are never picked. Native high-frame-rate films ("60fps" alone) are fine.
  */
 export function isUpscaled(r: Release): boolean {
-  return /(^|[^a-z])(ai[\s._-]*)?upscal(e|ed|ing)([^a-z]|$)|interpolat/i.test(r.rawTitle);
+  return /(^|[^a-z])(ai[\s._-]*)?upscal(e|ed|ing)([^a-z]|$)|interpolat|\d+fps[\s._-]*rife([^a-z]|$)/i.test(r.rawTitle); // RIFE: a frame interpolator
 }
 
 const log2p = (n: number) => Math.log2(1 + Math.max(0, n));
@@ -224,7 +224,8 @@ export function meetsTarget(s: Scored, p: QualityProfile = DEFAULT_PROFILE, d: D
  * Should `target` be fetched after `instant`? Yes when it's higher resolution or
  * a better picture type, or when the instant copy is a starved 4K encode and the
  * target is a proper one with the same picture. An AI upscale on hand gives way to
- * any real target. Otherwise never a sideways or downward move.
+ * any real target, and a 1080p WEBRip or HDTV copy to a 1080p Blu-ray that isn't
+ * smaller. Otherwise never a sideways or downward move.
  */
 export function needsUpgrade(instant: Scored, target: Scored, p: QualityProfile = DEFAULT_PROFILE, d: DeviceCaps = DEFAULT_DEVICE, runtimeMin?: number | null): boolean {
   if (instant.release.id === target.release.id) return false;
@@ -232,8 +233,16 @@ export function needsUpgrade(instant: Scored, target: Scored, p: QualityProfile 
   if (meetsTarget(instant, p, d, runtimeMin)) return false;
   if (isBetter(instant.facts, target.facts)) return true;
   const sameTier = !isBetter(target.facts, instant.facts);
+  const { source, resolution } = instant.facts;
+  const betterSource = resolution === 1080 && (source === "webrip" || source === "hdtv") && target.facts.source === "bluray";
+  if (sameTier && betterSource && target.release.sizeBytes >= instant.release.sizeBytes * 0.9) return true;
   const starved4k = (instant.facts.resolution ?? 0) >= 2160 && targetScore(instant.release, instant.facts, p, d, runtimeMin) === null;
   return sameTier && starved4k;
+}
+
+/** The best target that's an upgrade over `instant` (any target when `instant` is unknown). */
+export function pickUpgrade(instant: Scored | null, targets: Scored[], p: QualityProfile = DEFAULT_PROFILE, d: DeviceCaps = DEFAULT_DEVICE, runtimeMin?: number | null): Scored | null {
+  return targets.find((t) => !instant || needsUpgrade(instant, t, p, d, runtimeMin)) ?? null;
 }
 
 /** Is `b` a real upgrade over `a`? */
