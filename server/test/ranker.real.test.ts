@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { languageOk, matchesTitle, needsUpgrade, rank } from "../src/domain/ranker.js";
+import { isUpscaled, languageOk, matchesTitle, needsUpgrade, rank } from "../src/domain/ranker.js";
 import { releaseLabel, type Release } from "../src/domain/release.js";
 
 // Real chill.institute search results for 20 films, recorded 2026-11-16 with
@@ -17,7 +17,7 @@ const RUNTIME: Record<string, number> = {
   "arrival-2016": 116, "blade-runner-2049-2017": 164, "come-and-see-1985": 142, "dune-2021": 155, "dune-part-two-2024": 167,
   "everything-everywhere-all-at-once-2022": 139, "heart-of-the-beast-2026": 110, "heat-1995": 170, "inception-2010": 148, "knives-out-2019": 131,
   "mad-max-fury-road-2015": 120, "oppenheimer-2023": 180, "parasite-2019": 132, "sicario-2015": 121, "spirited-away-2001": 125, "tampopo-1985": 114,
-  "the-godfather-1972": 175, "the-grand-budapest-hotel-2014": 100, "the-matrix-1999": 136, "top-gun-maverick-2022": 131,
+  "american-graffiti-1973": 112, "the-godfather-1972": 175, "the-grand-budapest-hotel-2014": 100, "the-matrix-1999": 136, "top-gun-maverick-2022": 131,
 };
 
 interface Fixture {
@@ -76,6 +76,34 @@ describe("ranker on real chill.institute results", () => {
     );
     expect(picks).toMatchSnapshot();
   });
+});
+
+describe("American Graffiti (live, 2026-12-23): the upgrade is the real UHD Blu-ray", () => {
+  const fx = fixtures.find((f) => f.slug === "american-graffiti-1973")!;
+  const facts = { title: fx.title, year: fx.year, imdbId: fx.imdbId, originalLanguage: "en", runtimeMin: 112 };
+  const r = rank(facts, fx.results);
+  it("starts on a small 1080p copy and upgrades to the HDR10 UHD Blu-ray (DTS is fine), not an AI-upscaled one", () => {
+    const i = r.instant[0]!;
+    const t = r.target[0]!;
+    expect(i.facts.resolution).toBe(1080);
+    expect(needsUpgrade(i, t, undefined, undefined, 112)).toBe(true);
+    expect(t.release.rawTitle).toMatch(/UHD BluRay 2160p HDR10/);
+    expect(t.facts.dynamicRange).toBe("HDR10");
+  });
+  it("AI upscales rank below every real 4K copy, but still count", () => {
+    const up = r.target.filter((s) => isUpscaled(s.release));
+    const real4k = r.target.filter((s) => !isUpscaled(s.release) && s.facts.resolution === 2160);
+    expect(up.length).toBe(2);
+    expect(Math.max(...up.map((s) => s.score))).toBeLessThan(Math.min(...real4k.map((s) => s.score)));
+  });
+  it.each([
+    ["American Graffiti (1973) 2160p AI Upscaled BluRay 60FPS H265 MultiSubs_Marjenbo", true],
+    ["American Graffiti 1973 Bluray 2160p Ai Upscaled 60fps Marjenbo", true],
+    ["Film.1999.2160p.UPSCALED.SDR.x265", true],
+    ["Film 2001 2160p AI frame interpolated 60fps", true],
+    ["Gemini.Man.2019.2160p.60fps.HDR10.BluRay", false],
+    ["American Graffiti 1973 UHD BluRay 2160p HDR10 HEVC DTS HD MA 5 1", false],
+  ])("%s → upscaled: %s", (rawTitle, want) => expect(isUpscaled({ rawTitle } as Release)).toBe(want));
 });
 
 describe("language tags as chill.institute reports them", () => {

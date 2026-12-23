@@ -11,6 +11,11 @@ export const W = {
   riskyAudioPenalty: 4,
   preferSameRelease: 50,
   preferSameEdition: 3,
+  /**
+   * AI-upscaled or frame-interpolated "4K": lower priority than any real copy at
+   * the same resolution, but not dropped (household, 2026-12-23; DECISIONS D54).
+   */
+  upscaledPenalty: 8,
   /** Original-language-only release (e.g. Korean audio for a Korean film): fine, subtitles needed. */
   originalLanguageOnly: 2,
   instant: {

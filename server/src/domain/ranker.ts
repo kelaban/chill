@@ -61,10 +61,10 @@ export const DEFAULT_PROFILE: QualityProfile = {
   languages: ["en"],
 };
 
-/** LG OLED G3 until Phase 0 measures it: DTS expected fine, TrueHD unverified. */
+/** LG OLED G3: DTS plays (household, 2026-12-23); TrueHD still unverified. */
 export const DEFAULT_DEVICE: DeviceCaps = {
   unsupportedAudio: [],
-  riskyAudio: ["truehd", "dts"],
+  riskyAudio: ["truehd"],
   dolbyVision: true,
 };
 
@@ -104,6 +104,16 @@ function dropReason(t: TitleFacts, r: Release, f: ReleaseFacts, p: QualityProfil
   if (d.unsupportedAudio.includes(f.audio)) return `unsupported audio ${f.audio}`;
   if (f.dynamicRange === "DV" && !d.dolbyVision) return "Dolby Vision unsupported";
   return null;
+}
+
+/**
+ * The one thing read from a release name (DECISIONS D54, an agreed exception to
+ * "never parse release names"): chill.institute's `release_info` has no field
+ * for AI-upscaled or frame-interpolated copies, which otherwise pass as real 4K.
+ * Native high-frame-rate films ("60fps" alone) are not penalized.
+ */
+export function isUpscaled(r: Release): boolean {
+  return /(^|[^a-z])(ai[\s._-]*)?upscal(e|ed|ing)([^a-z]|$)|interpolat/i.test(r.rawTitle);
 }
 
 const log2p = (n: number) => Math.log2(1 + Math.max(0, n));
@@ -180,7 +190,8 @@ export function rank(
       continue;
     }
     const bonus =
-      (original ? -W.originalLanguageOnly : 0) +
+      (original ? -W.originalLanguageOnly : 0) -
+      (isUpscaled(r) ? W.upscaledPenalty : 0) +
       (prefer?.releaseId === r.id ? W.preferSameRelease : 0) +
       (prefer?.edition !== undefined && (prefer.edition ?? null) === f.edition ? W.preferSameEdition : 0);
     kept.push({ r, f, bonus });

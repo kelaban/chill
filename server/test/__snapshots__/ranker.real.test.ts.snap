@@ -2,8 +2,13 @@
 
 exports[`ranker on real chill.institute results > locks today's picks (review the diff when weights change) 1`] = `
 {
+  "American Graffiti 1973": {
+    "instant": "1080p WEBRip · 2.0 GB · 80 seeders",
+    "seamless": false,
+    "upgrade": "2160p HDR10 BluRay · 20.5 GB",
+  },
   "Arrival 2016": {
-    "instant": "2160p HDR10 BluRay · 7.8 GB · 67 seeders",
+    "instant": "2160p HDR10 BluRay · 9.0 GB · 140 seeders",
     "seamless": null,
     "upgrade": null,
   },
