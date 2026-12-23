@@ -64,7 +64,8 @@ alignment and the seamless switch, so most work never needs real credentials.
   `release_info` for every result; use it. (Same spirit as COOK's "prefer
   structured data over scraping.")
   One agreed exception: `isUpscaled` reads "upscaled"/"interpolated" from the
-  name, because `release_info` has no field for it (DECISIONS D54).
+  name, because `release_info` has no field for it (DECISIONS D54); those copies are
+  never picked (D58).
 - **Domain logic is pure.** `ranker`, `storage`, and `selectVariant` take facts and
   return decisions — no I/O, no clock reads (pass `now`). They carry the tests.
 - **Watch state is keyed by TMDB id, never by file.** Files come and go; progress

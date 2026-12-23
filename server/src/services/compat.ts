@@ -54,6 +54,9 @@ export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, sig
     "-c:v", "copy", ...(hevc ? ["-tag:v", "hvc1"] : []),
     "-c:a", "aac", "-ac", "2", "-b:a", "192k",
     "-sn", "-dn",
+    // Video queues until the first audio frame is encoded; the default queue (128
+    // packets) overflows on 60 fps files at some start points and kills the stream.
+    "-max_muxing_queue_size", "9999",
     "-movflags", "frag_keyframe+empty_moov+default_base_moof",
     "-f", "mp4", "pipe:1",
   ];

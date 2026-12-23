@@ -435,6 +435,35 @@ describe("the upgrade keeps being looked for in the background", () => {
       await api("DELETE", `/api/titles/${SHAWSHANK}/play`);
     }
   });
+
+  it("replaces an AI upscale fetched before those were ruled out, even with a lower-resolution real copy", async () => {
+    const SHAWSHANK = 278;
+    const real = ctx.svc.chill.search;
+    let upscale = ""; // from now on this release's name says it's an upscale
+    ctx.svc.chill.search = async (q) => {
+      if (!q.startsWith("The Shawshank Redemption")) return real(q);
+      return no4k(await real(q)).map((r) => (r.id === upscale ? { ...r, rawTitle: `${r.rawTitle} 2160p AI Upscaled 60FPS` } : r));
+    };
+    const variants = () => ctx.db.prepare("SELECT id, release_id, superseded_by FROM variants WHERE tmdb_id = ?").all(SHAWSHANK) as { id: string; release_id: string; superseded_by: string | null }[];
+    try {
+      await api("POST", `/api/titles/${SHAWSHANK}/play`);
+      await advance(60_000, 5000);
+      upscale = variants()[0]!.release_id;
+      ctx.db.prepare("UPDATE variants SET quality = 'target', resolution = 2160, dynamic_range = 'SDR' WHERE tmdb_id = ?").run(SHAWSHANK);
+      ctx.db.prepare("UPDATE releases SET raw_title = raw_title || ' 2160p AI Upscaled 60FPS' WHERE id = ?").run(upscale);
+
+      await api("POST", `/api/titles/${SHAWSHANK}/play`);
+      await advance(5 * 60_000, 5000);
+      const fresh = variants().filter((v) => v.release_id !== upscale);
+      expect(fresh.length).toBeGreaterThan(0);
+      for (const v of variants().filter((x) => x.release_id === upscale)) expect(v.superseded_by).toBeTruthy();
+      const st = await api<PlayStatus>("GET", `/api/titles/${SHAWSHANK}/play`);
+      expect(fresh.map((v) => v.id)).toContain(st.stream!.variantId);
+    } finally {
+      ctx.svc.chill.search = real;
+      await api("DELETE", `/api/titles/${SHAWSHANK}/play`);
+    }
+  });
 });
 
 describe("subtitles put.io finds late", () => {

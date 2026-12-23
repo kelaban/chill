@@ -2,7 +2,7 @@ import type { PlayStatus, StreamInfo } from "@chill/shared";
 import type { PutioFile } from "../adapters/types.js";
 import { newId, putioFolder, type Ctx } from "../context.js";
 import { mapPosition, selectVariant, type PlayableVariant } from "../domain/playback.js";
-import { needsUpgrade, type Scored } from "../domain/ranker.js";
+import { isUpscaled, needsUpgrade, type Scored } from "../domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
@@ -161,11 +161,17 @@ function ensureUpgradeQueued(ctx: Ctx, tmdbId: number) {
   startUpgradeSearch(ctx, tmdbId);
 }
 
-/** An upgrade is downloading, or already here. */
+/** Is this copy an AI upscale (fetched before those were ruled out, D58)? */
+function upscaledCopy(ctx: Ctx, v: VariantRow): boolean {
+  const rel = v.release_id ? releaseById(ctx, v.tmdb_id, v.release_id) : null;
+  return !!rel && isUpscaled(rel);
+}
+
+/** An upgrade is downloading, or already here (an AI upscale doesn't count). */
 function hasUpgrade(ctx: Ctx, tmdbId: number): boolean {
-  return !!ctx.db
-    .prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE} UNION SELECT 1 FROM variants WHERE tmdb_id = ? AND quality = 'target'`)
-    .get(tmdbId, tmdbId);
+  if (ctx.db.prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(tmdbId)) return true;
+  const targets = ctx.db.prepare("SELECT * FROM variants WHERE tmdb_id = ? AND quality = 'target'").all(tmdbId) as VariantRow[];
+  return targets.some((v) => !upscaledCopy(ctx, v));
 }
 
 const MIN = 60_000;
@@ -444,7 +450,8 @@ function maybeRace(ctx: Ctx, a: AcqRow, percent: number) {
 export function supersedeLower(ctx: Ctx, tmdbId: number, vid: string) {
   const nv = variant(ctx, vid);
   if (!nv) return;
-  const rank = (v: VariantRow) => (v.resolution ?? 0) * 10 + ({ SDR: 0, HDR10: 1, DV: 2 } as const)[v.dynamic_range];
+  // An AI upscale is below any real copy, whatever its resolution.
+  const rank = (v: VariantRow) => (upscaledCopy(ctx, v) ? -1 : (v.resolution ?? 0) * 10 + ({ SDR: 0, HDR10: 1, DV: 2 } as const)[v.dynamic_range]);
   for (const v of variantsFor(ctx, tmdbId)) {
     if (v.id === vid || v.superseded_by) continue;
     const lower = rank(v) < rank(nv) || (rank(v) === rank(nv) && v.release_id === nv.release_id && v.location === "putio" && nv.location === "local");

@@ -97,6 +97,7 @@ function dropReason(t: TitleFacts, r: Release, f: ReleaseFacts, p: QualityProfil
   if (!matchesTitle(t, r)) return "title/year/imdb mismatch";
   if (f.source === "cam") return "cam/telesync";
   if (f.threeD) return "3D";
+  if (isUpscaled(r)) return "AI upscale / frame interpolation";
   if (f.hardcoded) return "hardcoded subtitles";
   if (r.sizeBytes < W.minBytes) return "too small (sample?)";
   if (r.seeders < W.minSeeders) return "too few seeders";
@@ -110,7 +111,7 @@ function dropReason(t: TitleFacts, r: Release, f: ReleaseFacts, p: QualityProfil
  * The one thing read from a release name (DECISIONS D54, an agreed exception to
  * "never parse release names"): chill.institute's `release_info` has no field
  * for AI-upscaled or frame-interpolated copies, which otherwise pass as real 4K.
- * Native high-frame-rate films ("60fps" alone) are not penalized.
+ * Those are never picked. Native high-frame-rate films ("60fps" alone) are fine.
  */
 export function isUpscaled(r: Release): boolean {
   return /(^|[^a-z])(ai[\s._-]*)?upscal(e|ed|ing)([^a-z]|$)|interpolat/i.test(r.rawTitle);
@@ -190,8 +191,7 @@ export function rank(
       continue;
     }
     const bonus =
-      (original ? -W.originalLanguageOnly : 0) -
-      (isUpscaled(r) ? W.upscaledPenalty : 0) +
+      (original ? -W.originalLanguageOnly : 0) +
       (prefer?.releaseId === r.id ? W.preferSameRelease : 0) +
       (prefer?.edition !== undefined && (prefer.edition ?? null) === f.edition ? W.preferSameEdition : 0);
     kept.push({ r, f, bonus });
@@ -223,10 +223,13 @@ export function meetsTarget(s: Scored, p: QualityProfile = DEFAULT_PROFILE, d: D
 /**
  * Should `target` be fetched after `instant`? Yes when it's higher resolution or
  * a better picture type, or when the instant copy is a starved 4K encode and the
- * target is a proper one with the same picture. Never a sideways or downward move.
+ * target is a proper one with the same picture. An AI upscale on hand gives way to
+ * any real target. Otherwise never a sideways or downward move.
  */
 export function needsUpgrade(instant: Scored, target: Scored, p: QualityProfile = DEFAULT_PROFILE, d: DeviceCaps = DEFAULT_DEVICE, runtimeMin?: number | null): boolean {
-  if (instant.release.id === target.release.id || meetsTarget(instant, p, d, runtimeMin)) return false;
+  if (instant.release.id === target.release.id) return false;
+  if (isUpscaled(instant.release)) return true;
+  if (meetsTarget(instant, p, d, runtimeMin)) return false;
   if (isBetter(instant.facts, target.facts)) return true;
   const sameTier = !isBetter(target.facts, instant.facts);
   const starved4k = (instant.facts.resolution ?? 0) >= 2160 && targetScore(instant.release, instant.facts, p, d, runtimeMin) === null;

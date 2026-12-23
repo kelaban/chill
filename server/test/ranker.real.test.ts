@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { isUpscaled, languageOk, matchesTitle, needsUpgrade, rank } from "../src/domain/ranker.js";
-import { releaseLabel, type Release } from "../src/domain/release.js";
+import { factsOf, releaseLabel, type Release } from "../src/domain/release.js";
 
 // Real chill.institute search results for 20 films, recorded 2026-11-16 with
 // `npm run test:live`-style calls (magnet links stripped). Invariants must hold
@@ -90,11 +90,21 @@ describe("American Graffiti (live, 2026-12-23): the upgrade is the real UHD Blu-
     expect(t.release.rawTitle).toMatch(/UHD BluRay 2160p HDR10/);
     expect(t.facts.dynamicRange).toBe("HDR10");
   });
-  it("AI upscales rank below every real 4K copy, but still count", () => {
-    const up = r.target.filter((s) => isUpscaled(s.release));
-    const real4k = r.target.filter((s) => !isUpscaled(s.release) && s.facts.resolution === 2160);
-    expect(up.length).toBe(2);
-    expect(Math.max(...up.map((s) => s.score))).toBeLessThan(Math.min(...real4k.map((s) => s.score)));
+  it("never offers an AI upscale, even as the copy or edition watched last time", () => {
+    const ups = fx.results.filter(isUpscaled);
+    expect(ups.length).toBeGreaterThanOrEqual(2);
+    const again = rank(facts, fx.results, undefined, undefined, { releaseId: ups[0]!.id, edition: "multi subs" });
+    for (const x of [r, again]) {
+      expect([...x.instant, ...x.target].filter((s) => isUpscaled(s.release))).toEqual([]);
+      expect(x.dropped.filter((d) => /upscale/.test(d.reason)).map((d) => d.id).sort()).toEqual(ups.map((u) => u.id).sort());
+    }
+    expect(again.target[0]!.release.rawTitle).toMatch(/UHD BluRay 2160p HDR10/);
+  });
+  it("an upscale already on hand gives way to any real target, even a 1080p one", () => {
+    const up = fx.results.find(isUpscaled)!;
+    const have = { release: up, facts: factsOf(up), score: 0 };
+    expect(needsUpgrade(have, r.target[0]!, undefined, undefined, 112)).toBe(true);
+    expect(needsUpgrade(have, r.target.find((s) => s.facts.resolution === 1080)!, undefined, undefined, 112)).toBe(true);
   });
   it.each([
     ["American Graffiti (1973) 2160p AI Upscaled BluRay 60FPS H265 MultiSubs_Marjenbo", true],
