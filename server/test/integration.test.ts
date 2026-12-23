@@ -387,6 +387,56 @@ describe("where a film streams", () => {
   });
 });
 
+describe("the upgrade keeps being looked for in the background", () => {
+  // chill.institute's first answer lacks the 4K copies; later searches have them.
+  const no4k = (rs: Awaited<ReturnType<Ctx["svc"]["chill"]["search"]>>) => rs.filter((r) => r.info?.resolution !== "2160p");
+  type Acq = { tier: string; state: string; release_id: string };
+  const acqs = (id: number) => ctx.db.prepare("SELECT tier, state, release_id FROM acquisitions WHERE tmdb_id = ? ORDER BY id").all(id) as Acq[];
+  const chain = (id: number) => ctx.db.prepare("SELECT state, run_after FROM jobs WHERE type = 'releases.upgrade-search' AND dedupe_key = ? AND state = 'queued'").get(`upgrade-search:${id}`) as { state: string; run_after: number } | undefined;
+
+  it("finds the 4K copy on a later search and plans it, while the fast copy plays", async () => {
+    const PULP = 680;
+    const real = ctx.svc.chill.search;
+    let searches = 0;
+    ctx.svc.chill.search = async (q) => (q.startsWith("Pulp Fiction") ? (searches++ === 0 ? no4k(await real(q)) : real(q)) : real(q));
+    try {
+      await api("POST", `/api/titles/${PULP}/play`);
+      await advance(2000);
+      expect(acqs(PULP).map((a) => a.tier)).toEqual(["instant"]); // nothing 4K in the first answer
+      const queued = chain(PULP);
+      expect(queued).toBeTruthy(); // stored in the job table: survives closing the app and a server restart
+      expect(queued!.run_after - t).toBeGreaterThan(2 * 60_000);
+      await advance(3 * 60_000 + 5000, 5000);
+      const target = acqs(PULP).find((a) => a.tier === "target");
+      expect(target?.release_id).toMatch(/^680-2160/);
+      expect(searches).toBe(2);
+      expect(chain(PULP)).toBeUndefined();
+    } finally {
+      ctx.svc.chill.search = real;
+      await api("DELETE", `/api/titles/${PULP}/play`);
+    }
+  });
+
+  it("gives up after the last look, at most five searches; resuming starts it again", async () => {
+    const SHAWSHANK = 278;
+    const real = ctx.svc.chill.search;
+    let searches = 0;
+    ctx.svc.chill.search = async (q) => (q.startsWith("The Shawshank Redemption") ? (searches++, no4k(await real(q))) : real(q));
+    try {
+      await api("POST", `/api/titles/${SHAWSHANK}/play`);
+      await advance(130 * 60_000, 60_000);
+      expect(acqs(SHAWSHANK).some((a) => a.tier === "target")).toBe(false);
+      expect(searches).toBeLessThanOrEqual(5);
+      expect(chain(SHAWSHANK)).toBeUndefined(); // stopped
+      await api("POST", `/api/titles/${SHAWSHANK}/play`); // close and reopen chill, press Resume
+      expect(chain(SHAWSHANK)).toBeTruthy();
+    } finally {
+      ctx.svc.chill.search = real;
+      await api("DELETE", `/api/titles/${SHAWSHANK}/play`);
+    }
+  });
+});
+
 describe("movie search doesn't hang on chill.institute", () => {
   type R = { tmdbId: number; title: string }[];
   it("asks chill.institute only when the catalog has nothing starting with the query", async () => {

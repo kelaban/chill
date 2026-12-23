@@ -8,7 +8,7 @@ import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
 import { log } from "../log.js";
 import { ensureTitle, watchState } from "./catalog.js";
-import { deviceCaps, qualityProfile, ranking, releaseById } from "./releases.js";
+import { deviceCaps, qualityProfile, ranking, releaseById, searchReleases } from "./releases.js";
 import { defaultSubtitle, discover as discoverSubtitles, tracksFor } from "./subtitles.js";
 import { admitAndMakeRoom, clearLocalCache, isPlaying, publishStorage, variant, variantsFor, type VariantRow } from "./storage.js";
 
@@ -156,8 +156,32 @@ export async function play(ctx: Ctx, tmdbId: number, profileId: number, opts: { 
 
 /** A title that's already playable may still deserve its target copy. */
 function ensureUpgradeQueued(ctx: Ctx, tmdbId: number) {
-  const hasTarget = ctx.db.prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE} UNION SELECT 1 FROM variants WHERE tmdb_id = ? AND quality = 'target'`).get(tmdbId, tmdbId);
-  if (!hasTarget) ctx.jobs.enqueue("acquire.plan-target", { tmdbId }, { dedupeKey: `plan-target:${tmdbId}` });
+  if (hasUpgrade(ctx, tmdbId)) return;
+  ctx.jobs.enqueue("acquire.plan-target", { tmdbId }, { dedupeKey: `plan-target:${tmdbId}` });
+  startUpgradeSearch(ctx, tmdbId);
+}
+
+/** An upgrade is downloading, or already here. */
+function hasUpgrade(ctx: Ctx, tmdbId: number): boolean {
+  return !!ctx.db
+    .prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE} UNION SELECT 1 FROM variants WHERE tmdb_id = ? AND quality = 'target'`)
+    .get(tmdbId, tmdbId);
+}
+
+const MIN = 60_000;
+/**
+ * When to look for the upgrade again after Play, counted from the first look
+ * (DECISIONS D55). chill.institute's search is slow and may not have every copy
+ * the first time; the job is durable, so closing the app or restarting the
+ * server doesn't lose it.
+ */
+export const UPGRADE_SEARCH_AT_MS = [3 * MIN, 15 * MIN, 45 * MIN, 120 * MIN];
+/** A search younger than this is reused rather than repeated. */
+const FRESH_SEARCH_MS = 2 * MIN; // under the first look (3 min), so every look asks again
+
+export function startUpgradeSearch(ctx: Ctx, tmdbId: number) {
+  if (tmdbId < 0 || hasUpgrade(ctx, tmdbId)) return; // episodes: one copy each (D42)
+  ctx.jobs.enqueue("releases.upgrade-search", { tmdbId, since: ctx.clock.now() }, { dedupeKey: `upgrade-search:${tmdbId}`, delayMs: UPGRADE_SEARCH_AT_MS[0] });
 }
 
 export async function cancel(ctx: Ctx, tmdbId: number): Promise<void> {
@@ -239,7 +263,29 @@ export function registerAcquireJobs(ctx: Ctx) {
     publish(ctx, a.tmdb_id);
     ctx.jobs.enqueue("acquire.start", { acqId });
     await planTarget(ctx, a.tmdb_id, pick);
+    // Nothing better yet? Keep looking while it plays (and after, until it's found).
+    startUpgradeSearch(ctx, a.tmdb_id);
     void prefetch;
+  });
+
+  ctx.jobs.register("releases.upgrade-search", async ({ tmdbId, since }: { tmdbId: number; since: number }) => {
+    if (hasUpgrade(ctx, tmdbId)) return;
+    // Against the copy being played, or the fast copy still downloading.
+    const best = bestVariant(ctx, tmdbId);
+    const acqRelease = ctx.db.prepare(`SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'instant' AND state IN ${ACTIVE} ORDER BY id DESC LIMIT 1`).pluck().get(tmdbId) as string | undefined;
+    const relId = best?.release_id ?? acqRelease ?? null;
+    if (!best && !acqRelease) return; // nothing here, nothing coming: no upgrade to look for
+    const last = ctx.db.prepare("SELECT searched_at FROM searches WHERE tmdb_id = ?").pluck().get(tmdbId) as number | undefined;
+    if (!last || ctx.clock.now() - last >= FRESH_SEARCH_MS) await searchReleases(ctx, tmdbId, { force: true }).catch((err) => log.warn("upgrade search failed", { tmdbId, err: String(err) }));
+    const rel = relId ? releaseById(ctx, tmdbId, relId) : null;
+    await planTarget(ctx, tmdbId, rel ? { release: rel, facts: factsOf(rel), score: 0 } : null);
+    if (hasUpgrade(ctx, tmdbId)) {
+      log.info("upgrade found by the background search", { tmdbId, afterMin: Math.round((ctx.clock.now() - since) / MIN) });
+      return;
+    }
+    const elapsed = ctx.clock.now() - since;
+    const next = UPGRADE_SEARCH_AT_MS.find((at) => at > elapsed + 1000);
+    return next ? { againInMs: next - elapsed } : undefined;
   });
 
   ctx.jobs.register("acquire.plan-target", async ({ tmdbId }: { tmdbId: number }) => {

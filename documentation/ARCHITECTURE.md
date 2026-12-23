@@ -248,6 +248,9 @@ GET    /img/:size/:path              TMDB image proxy with a disk cache
   `GET /v2/files/list`, `GET /v2/files/:id/url`, `GET /v2/files/:id/hls/media.m3u8`,
   `POST|GET /v2/files/:id/mp4`, `GET /v2/files/:id/subtitles`,
   `POST /v2/files/delete`, `GET /v2/account/info` (disk quota).
+- **Background upgrade search** (`releases.upgrade-search`, durable): after Play,
+  chill.institute is searched again at 3 / 15 / 45 / 120 min until an upgrade is
+  planned; Play/Resume of a copy on hand restarts it. DECISIONS D55.
 - **Scrub previews** (`services/trickplay.ts`, `archive/phase-3a-…`): sheets made
   from a home copy after it lands (`trickplay.generate`, its own lane), served at
   `/api/trickplay/:variant/NNN.jpg`; `/api/stream/:variant/trickplay` maps any

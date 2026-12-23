@@ -10,14 +10,14 @@ because DTS audio cost 4 points.
 
 ## 1. Background upgrade search (durable)
 
-- New job `releases.upgrade-search { tmdbId, attempt }` in the SQLite job queue,
+- New job `releases.upgrade-search { tmdbId, since }` in the SQLite job queue,
   so it survives closing the app and restarting the server.
 - Started when a film starts playing and no upgrade is planned: after the fast
   copy is picked, and again whenever Play/Resume finds a copy already on hand
   (closing and reopening chill, then resuming).
 - Each attempt: stop if an upgrade is already downloading or on hand; otherwise
-  search chill.institute again (fresh, unless the last search is under 10 min
-  old), re-rank, and plan the upgrade against the copy being played. Nothing yet
+  search chill.institute again (fresh, unless one ran in the last 2 min),
+  re-rank, and plan the upgrade against the copy being played. Nothing yet
   → try again later: 3 min, 15 min, 45 min, then 2 h, then stop until the next
   Play. At most one chain per film (dedupe key).
 - Good API citizen: ≤ 5 searches per film per Play, spread over hours, through
