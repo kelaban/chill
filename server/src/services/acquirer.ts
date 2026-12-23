@@ -9,7 +9,7 @@ import { PermanentError } from "../jobs.js";
 import { log } from "../log.js";
 import { ensureTitle, watchState } from "./catalog.js";
 import { deviceCaps, qualityProfile, ranking, releaseById, searchReleases } from "./releases.js";
-import { defaultSubtitle, discover as discoverSubtitles, tracksFor } from "./subtitles.js";
+import { defaultSubtitle, discover as discoverSubtitles, subtitlesNeedCheck, tracksFor } from "./subtitles.js";
 import { admitAndMakeRoom, clearLocalCache, isPlaying, publishStorage, variant, variantsFor, type VariantRow } from "./storage.js";
 
 export interface AcqRow {
@@ -55,7 +55,7 @@ const toPlayable = (v: VariantRow): PlayableVariant => ({
 
 export function streamInfo(ctx: Ctx, v: VariantRow, profileId: number): StreamInfo {
   // Copies from before subtitles existed (or whose check failed) get looked at in the background.
-  if (!v.subs_checked_at) ctx.jobs.enqueue("subtitles.discover", { variantId: v.id }, { dedupeKey: `subs:${v.id}` });
+  if (subtitlesNeedCheck(ctx, v.id)) ctx.jobs.enqueue("subtitles.discover", { variantId: v.id }, { dedupeKey: `subs:${v.id}` });
   const ws = watchState(ctx, profileId, v.tmdb_id);
   let startAtS = 0;
   if (ws && !ws.watched && ws.position_s > 30) {

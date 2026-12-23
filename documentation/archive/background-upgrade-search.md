@@ -1,3 +1,5 @@
+> Completed 2026-12-23 — background upgrade search, DTS no longer penalized, AI upscales demoted (an agreed name-check exception, D54), and put.io subtitle retries shipped. Deviations: reuse window 2 min, not 10 (10 made the first background look re-read the Play-time search); the job keeps `since`, not an attempt count (a job can't requeue itself under its own dedupe key); late subtitles also reach the home copy, a gap the tests exposed. DECISIONS D54–D56, S19.
+
 # Keep looking for the upgrade in the background
 
 **Problem (2026-12-23, American Graffiti):** Play got the 2 GB YTS 1080p WEBRip
@@ -34,7 +36,9 @@ not yet agreed).
 
 put.io was asked for a copy's subtitles once, right as the download finished;
 an empty or failed answer was final. Now: an empty/failed put.io answer is
-re-asked at 5 min, 20 min and 1 h, and when the player opens the copy.
+re-asked at 5 min, 20 min and 1 h, and when the player opens the copy. A late
+find reaches the player over SSE, and the home copy of the same release gets
+the sidecars too (it was copied home before put.io had them).
 
 ## Tests
 

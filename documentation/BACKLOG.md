@@ -23,7 +23,7 @@
   Mode). Loses the seamless upgrade; keeps browse, Play and resume. Reference:
   chill-institute/chill-stremio (MIT).
 - **Audio track picker** (Phase 4). (Scrub previews and the subtitles picker are built.)
-- **Subtitles, round two:** OpenSubtitles lookup when a copy has no English track;
+- **Subtitles, round two:** an open subtitle source when put.io has none (OpenSubtitles API; see DECISIONS D56);
   burn-in or OCR for image-only (PGS) subtitles; prefer releases that carry
   English subtitles for foreign films; a per-profile subtitle language.
 - **TV, round two:** season packs (one transfer for a season, files matched to

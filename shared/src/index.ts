@@ -205,6 +205,8 @@ export type ServerEvent =
   | { type: "play"; status: PlayStatus }
   | { type: "upgrade"; upgrade: UpgradeReady }
   | { type: "storage"; report: StorageReport }
+  /** Subtitles were found for a copy (put.io can take a while to find them). */
+  | { type: "subtitles"; tmdbId: TmdbId; variantId: string }
   /** Scrub previews just became available for a title's copies. */
   | { type: "trickplay"; tmdbId: TmdbId }
   | { type: "hello" };

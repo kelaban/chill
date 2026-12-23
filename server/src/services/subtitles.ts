@@ -45,9 +45,27 @@ export function tracksFor(ctx: Ctx, variantId: string): SubtitleTrack[] {
 }
 
 /** Find (and record) a copy's subtitle tracks. Runs once per copy. */
+/**
+ * An empty or failed answer from put.io isn't final: put.io finds subtitles for
+ * a new file some time after it appears, and chill asks right as the download
+ * finishes. Such a copy is asked again at these times after the first ask, and
+ * whenever the player opens it (no more than every RECHECK_MS). DECISIONS D56.
+ */
+export const PUTIO_SUBS_RETRY_AT_MS = [5 * 60_000, 20 * 60_000, 60 * 60_000];
+const RECHECK_MS = 5 * 60_000;
+
+/** Should this copy's subtitles be looked for (again)? */
+export function subtitlesNeedCheck(ctx: Ctx, variantId: string): boolean {
+  const row = ctx.db
+    .prepare("SELECT location, subs_checked_at AS checked, (SELECT COUNT(*) FROM subtitles WHERE variant_id = variants.id) AS n FROM variants WHERE id = ?")
+    .get(variantId) as { location: string; checked: number | null; n: number } | undefined;
+  if (!row) return false;
+  if (!row.checked) return true;
+  return row.location === "putio" && row.n === 0 && ctx.clock.now() - row.checked >= RECHECK_MS;
+}
+
 export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
-  const fresh = ctx.db.prepare("SELECT subs_checked_at FROM variants WHERE id = ?").pluck().get(v.id) as number | null | undefined;
-  if (fresh) return;
+  if (!subtitlesNeedCheck(ctx, v.id)) return;
   const found: Omit<Row, "id" | "variant_id">[] = [];
 
   if (v.location === "putio" && v.putio_file_id) {
@@ -85,7 +103,14 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
     for (const f of found) ins.run(newId("s"), v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now());
     ctx.db.prepare("UPDATE variants SET subs_checked_at = ? WHERE id = ?").run(ctx.clock.now(), v.id);
   })();
-  if (found.length) log.info("subtitles found", { variant: v.id, tracks: found.length });
+  if (found.length) {
+    log.info("subtitles found", { variant: v.id, tracks: found.length });
+    ctx.bus.publish({ type: "subtitles", tmdbId: v.tmdb_id, variantId: v.id });
+  } else if (v.location === "putio") {
+    // Nothing from put.io (yet): ask again later. One chain per copy.
+    log.info("no subtitles from put.io yet; asking again later", { variant: v.id });
+    ctx.jobs.enqueue("subtitles.recheck", { variantId: v.id, since: ctx.clock.now() }, { dedupeKey: `subs-recheck:${v.id}`, delayMs: PUTIO_SUBS_RETRY_AT_MS[0] });
+  }
 }
 
 const cacheFile = (ctx: Ctx, id: string) => path.join(ctx.cfg.cacheDir, "subs", `${id}.vtt`);
@@ -193,5 +218,25 @@ export function registerSubtitleJobs(ctx: Ctx) {
   ctx.jobs.register("subtitles.discover", async ({ variantId }: { variantId: string }) => {
     const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(variantId) as VariantRow | undefined;
     if (v) await discover(ctx, v);
+  });
+  ctx.jobs.register("subtitles.recheck", async ({ variantId, since }: { variantId: string; since: number }) => {
+    const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(variantId) as VariantRow | undefined;
+    if (!v || ctx.db.prepare("SELECT 1 FROM subtitles WHERE variant_id = ?").get(v.id)) return; // gone, or found meanwhile
+    ctx.db.prepare("UPDATE variants SET subs_checked_at = NULL WHERE id = ?").run(v.id); // this ask is due: don't wait for RECHECK_MS
+    await discover(ctx, v);
+    if (ctx.db.prepare("SELECT 1 FROM subtitles WHERE variant_id = ?").get(v.id)) {
+      // The home copy of the same release was copied before put.io had these: give it them too.
+      const home = ctx.db
+        .prepare("SELECT * FROM variants WHERE tmdb_id = ? AND location = 'local' AND release_id IS ? AND NOT EXISTS (SELECT 1 FROM subtitles WHERE variant_id = variants.id)")
+        .get(v.tmdb_id, v.release_id) as VariantRow | undefined;
+      if (home?.local_path && (await saveSidecars(ctx, v, home.local_path).catch(() => 0))) {
+        ctx.db.prepare("UPDATE variants SET subs_checked_at = NULL WHERE id = ?").run(home.id);
+        await discover(ctx, { ...home, subs_checked_at: null });
+      }
+      return;
+    }
+    const elapsed = ctx.clock.now() - since;
+    const next = PUTIO_SUBS_RETRY_AT_MS.find((at) => at > elapsed + 1000);
+    return next ? { againInMs: next - elapsed } : undefined;
   });
 }

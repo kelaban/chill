@@ -437,6 +437,100 @@ describe("the upgrade keeps being looked for in the background", () => {
   });
 });
 
+describe("subtitles put.io finds late", () => {
+  // Like the player: heartbeat from the moment the fast copy is ready, so it stays
+  // on put.io while it plays and can be asked again. Returns the playing copy.
+  async function startWatching(tmdbId: number) {
+    await api("POST", `/api/titles/${tmdbId}/play`);
+    for (let i = 0; i < 30; i++) {
+      await advance(1000);
+      const st = await api<PlayStatus>("GET", `/api/titles/${tmdbId}/play`);
+      // In real use playback starts on put.io minutes before the copy lands home
+      // (here copying home is instant), so watch the put.io copy.
+      const putio = ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ? AND location = 'putio' ORDER BY created_at LIMIT 1").pluck().get(tmdbId) as string | undefined;
+      if (st.phase === "ready" && putio) {
+        await api("POST", "/api/progress", { profileId: 1, tmdbId, variantId: putio, positionS: 60, durationS: 6000, event: "heartbeat" });
+        return putio;
+      }
+    }
+    throw new Error("never ready");
+  }
+  async function keepWatching(tmdbId: number, variantId: string, minutes: number) {
+    for (let m = 0; m < minutes; m++) {
+      await api("POST", "/api/progress", { profileId: 1, tmdbId, variantId, positionS: 60 + m, durationS: 6000, event: "heartbeat" });
+      await advance(60_000, 20_000);
+    }
+  }
+  const only1080 = (q: string, real: Ctx["svc"]["chill"]["search"]) => real(q).then((rs) => rs.filter((r) => r.info?.resolution !== "2160p"));
+
+  it("asks again after an empty first answer, and tells the player when they turn up", async () => {
+    const DRIVE = 64690;
+    const realSubs = ctx.svc.putio.subtitles.bind(ctx.svc.putio);
+    const realSearch = ctx.svc.chill.search;
+    let asks = 0;
+    const from = t + 4 * 60_000; // put.io finds them about four minutes in
+    ctx.svc.putio.subtitles = async (id) => (asks++, t < from ? [] : realSubs(id));
+    ctx.svc.chill.search = (q) => (q.startsWith("Drive") ? only1080(q, realSearch) : realSearch(q)); // one copy only
+    const tracks = (v: string) => ctx.db.prepare("SELECT language FROM subtitles WHERE variant_id = ?").pluck().all(v) as string[];
+    try {
+      const playing = await startWatching(DRIVE);
+      expect(tracks(playing)).toEqual([]);
+      const before = asks;
+      events.length = 0;
+      await keepWatching(DRIVE, playing, 6);
+      expect(asks).toBe(before + 1); // the 5-minute retry
+      expect(tracks(playing)).toContain("en");
+      expect(events.some((e) => e.type === "subtitles" && e.tmdbId === DRIVE && e.variantId === playing)).toBe(true);
+    } finally {
+      ctx.svc.putio.subtitles = realSubs;
+      ctx.svc.chill.search = realSearch;
+      await api("DELETE", `/api/titles/${DRIVE}/play`);
+    }
+  });
+
+  it("stops after the last retry when put.io never has any", async () => {
+    const NCFOM = 6977; // No Country for Old Men: one copy only, so the fast copy is the one asked
+    const realSubs = ctx.svc.putio.subtitles.bind(ctx.svc.putio);
+    const realSearch = ctx.svc.chill.search;
+    const asked: number[] = [];
+    ctx.svc.putio.subtitles = async (id) => (asked.push(id), []);
+    ctx.svc.chill.search = (q) => (q.startsWith("No Country") ? only1080(q, realSearch) : realSearch(q));
+    try {
+      const playing = await startWatching(NCFOM);
+      const fid = ctx.db.prepare("SELECT putio_file_id FROM variants WHERE id = ?").pluck().get(playing) as number;
+      await keepWatching(NCFOM, playing, 90);
+      const n = asked.filter((x) => x === fid).length; // at download (once or twice: the player can ask too), then 5, 20 and 60 min
+      expect(n).toBeGreaterThanOrEqual(4);
+      expect(n).toBeLessThanOrEqual(5);
+      expect(ctx.db.prepare("SELECT COUNT(*) FROM jobs WHERE type = 'subtitles.recheck' AND state = 'queued'").pluck().get()).toBe(0);
+    } finally {
+      ctx.svc.putio.subtitles = realSubs;
+      ctx.svc.chill.search = realSearch;
+      await api("DELETE", `/api/titles/${NCFOM}/play`);
+    }
+  });
+
+  it("gives the home copy the subtitles put.io found late, so they're there after reopening", async () => {
+    const SICARIO = 273481;
+    const realSubs = ctx.svc.putio.subtitles.bind(ctx.svc.putio);
+    const realSearch = ctx.svc.chill.search;
+    const from = t + 4 * 60_000; // nothing at download (or when copied home); put.io finds them ~4 min in
+    ctx.svc.putio.subtitles = async (id) => (t < from ? [] : realSubs(id));
+    ctx.svc.chill.search = (q) => (q.startsWith("Sicario") ? only1080(q, realSearch) : realSearch(q));
+    try {
+      const playing = await startWatching(SICARIO);
+      await keepWatching(SICARIO, playing, 7); // put.io finds them on the 5-minute retry
+      const home = ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ? AND location = 'local'").pluck().get(SICARIO) as string;
+      expect(home).toBeTruthy();
+      expect((ctx.db.prepare("SELECT language FROM subtitles WHERE variant_id = ?").pluck().all(home) as string[])).toContain("en");
+    } finally {
+      ctx.svc.putio.subtitles = realSubs;
+      ctx.svc.chill.search = realSearch;
+      await api("DELETE", `/api/titles/${SICARIO}/play`);
+    }
+  });
+});
+
 describe("movie search doesn't hang on chill.institute", () => {
   type R = { tmdbId: number; title: string }[];
   it("asks chill.institute only when the catalog has nothing starting with the query", async () => {

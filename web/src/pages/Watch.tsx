@@ -145,7 +145,19 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   });
   useServerEvents((ev) => {
     if (ev.type === "trickplay" && ev.tmdbId === tmdbId && !thumbs.data) void thumbs.refetch();
+    // put.io can find subtitles well after the film starts: list them, and switch on
+    // the default (e.g. English for a foreign film) unless the menu was already used.
+    if (ev.type === "subtitles" && ev.tmdbId === tmdbId && ev.variantId === engine.current?.variantId)
+      void api.playStatus(tmdbId).then((st) => {
+        const s = st.stream;
+        if (!s || s.variantId !== engine.current?.variantId) return;
+        setSubs(s.subtitles ?? []);
+        const def = s.subtitles?.find((x) => x.id === s.subtitleId);
+        if (def && !pickedSub.current && !engine.current?.subtitle) engine.current?.setSubtitle(def);
+      });
   });
+  /** The subtitle menu was used this session: don't override the choice. */
+  const pickedSub = useRef(false);
   /** Remote scrubbing: Left/Right add up to a target, shown with its preview; the seek happens once, 0.7 s after the last press. */
   const [pending, setPending] = useState<number | null>(null);
   const pendingRef = useRef<{ t: number; presses: number; timer?: ReturnType<typeof setTimeout> } | null>(null);
@@ -363,6 +375,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
 
   /** Choose item `i` of [Off, ...subs], show it, and remember it for this title. */
   function chooseSub(i: number) {
+    pickedSub.current = true;
     const t = i === 0 ? null : (subsRef.current[i - 1] ?? null);
     engine.current?.setSubtitle(t);
     setMenu(null);
