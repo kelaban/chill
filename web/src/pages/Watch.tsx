@@ -3,7 +3,8 @@ import { pause as pauseNav, resume as resumeNav } from "@noriginmedia/norigin-sp
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, fmtTime, img, progress, telemetry } from "../api";
+import { api, fmtTime, img, progress, reachable, record, telemetry } from "../api";
+import { FreezeWatch, JUMP_S, type FreezeVerdict } from "../player/freeze";
 import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
 import { isBack, isWebOs, KEY } from "../keys";
@@ -177,6 +178,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   const [menu, setMenu] = useState<number | null>(null);
   const menuRef = useRef<number | null>(null);
   menuRef.current = menu;
+  const subHold = useRef<{ at: number; presses: number; timer?: ReturnType<typeof setTimeout> }>({ at: 0, presses: 0 });
   const subsRef = useRef(subs);
   subsRef.current = subs;
 
@@ -230,7 +232,18 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       },
       onError: async () => {
         const e = engine.current;
-        if (!e) return;
+        if (!e || handling) return; // a restart is under way (or waiting for the server): it deals with this
+        // The server went away: nothing is wrong with the copy, so wait and pick up where it stopped.
+        handling = true;
+        try {
+          if (!(await reachable())) {
+            void record({ kind: "freeze", tmdbId, step: 1, stuckMs: 0, serverReachable: false, ...e.snapshot() });
+            if (!(await serverBack()) || (await restart(1))) return;
+          }
+        } finally {
+          handling = false;
+        }
+        if (engine.current !== e) return;
         // 1) The server's compat remux (same copy, AAC audio, MP4) — instant.
         if (!e.isCompat) {
           setNote(null);
@@ -240,6 +253,11 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         // 2) Last resort: put.io's own HLS conversion, retried while busy or converting.
         await hlsFallback();
       },
+      onEndedEarly: (at) => {
+        const v = watch.endedEarly(performance.now(), at);
+        if (v && !handling) void onFreeze(v);
+      },
+      onSelfPaused: () => void record({ kind: "self-paused", tmdbId, ...engine.current?.snapshot() }),
       onDebug: (m) => console.debug("[handoff]", m),
     }, { needsCompat, tv: isWebOs(), keyframes: api.keyframes });
     engine.current = e;
@@ -272,6 +290,56 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         void cur.switchToCompat().then(() => setPath("compat"));
       }
     }, 1000);
+    // The film stopped by itself: record what the player was doing, then get it going again.
+    const watch = new FreezeWatch();
+    void record({}); // anything left from last time
+    let handling = false;
+    let noted = false; // a freeze message is up: clear it once the film moves
+    /** False if the viewer left meanwhile. */
+    const serverBack = async (): Promise<boolean> => {
+      noted = true;
+      setNote("Can't reach the home server. Playback continues when it's back.");
+      while (engine.current === e && !(await reachable())) await new Promise((r) => setTimeout(r, 3000));
+      return engine.current === e;
+    };
+    /** True when there's nothing more to do: it loaded, or the viewer left. */
+    const restart = async (step: 1 | 2 | 3): Promise<boolean> => {
+      const ok = await e.recover(step).then(() => true, () => false);
+      if (engine.current !== e) return true;
+      if (ok) setPath(e.isCompat ? "compat" : "direct");
+      if (ok && !e.wantsPlay) setNote(null); // paused meanwhile: nothing will move to clear it
+      return ok;
+    };
+    const onFreeze = async (first: FreezeVerdict) => {
+      handling = noted = true;
+      try {
+        for (let v: FreezeVerdict | null = first; v?.type === "froze" && engine.current === e; ) {
+          const snap = e.snapshot();
+          const up = await reachable();
+          void record({ kind: "freeze", tmdbId, step: v.step, stuckMs: v.stuckMs, serverReachable: up, ...snap });
+          if (engine.current !== e || !e.wantsPlay || Math.abs(snap.positionS - e.now()) > 0.5) return; // left, paused, or moving again
+          if (!up) {
+            watch.outage();
+            if (!(await serverBack()) || (await restart(1))) return;
+            v = watch.endedEarly(performance.now(), e.now()); // back, but still not playing: take the usual steps
+            continue;
+          }
+          if (v.step === 4) return setNote("The film keeps stopping here. Try skipping ahead.");
+          setNote(v.step === 3 ? `This part won't play. Skipping ${JUMP_S} seconds…` : "Playback stopped. Restarting…");
+          if (await restart(v.step)) return;
+          v = watch.failed(performance.now());
+        }
+      } finally {
+        handling = false;
+      }
+    };
+    const freezeTimer = setInterval(() => {
+      if (handling) return;
+      const v = watch.tick({ nowMs: performance.now(), positionS: e.now(), bufferedEndS: e.bufferedEndS, shouldMove: e.shouldMove });
+      if (v?.type === "froze") void onFreeze(v);
+      else if (v?.type === "recovered") void record({ kind: "freeze-recovered", tmdbId, variantId: e.variantId, step: v.step, afterMs: v.afterMs, positionS: e.now() });
+      if (noted && watch.isMoving) (noted = false), setNote(null);
+    }, 500);
     void e.load(stream, startAtS).then(async () => {
       poke();
       report("heartbeat");
@@ -286,6 +354,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     return () => {
       clearInterval(hb);
       clearInterval(silenceCheck);
+      clearInterval(freezeTimer);
       report("stop");
       e.destroy();
       engine.current = null;
@@ -313,11 +382,13 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       }
       const m = menuRef.current;
       if (m !== null) {
-        // Subtitle menu: Up/Down to move, OK to choose, Back to close.
+        // Subtitle menu: Up/Down to move, OK to choose, Left/Right to shift the timing, Back to close.
         const n = subsRef.current.length + 1;
         if (k.key === "ArrowDown") setMenu((m + 1) % n);
         else if (k.key === "ArrowUp") setMenu((m - 1 + n) % n);
         else if (k.key === "Enter" || k.key === " ") chooseSub(m);
+        else if (k.key === "ArrowLeft") moveSub(-1);
+        else if (k.key === "ArrowRight") moveSub(1);
         else if (isBack(k)) setMenu(null);
         else return;
         k.preventDefault();
@@ -384,6 +455,23 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     engine.current?.setSubtitle(t);
     setMenu(null);
     void api.setSubtitle(tmdbId, t ? { language: t.language, forced: t.forced, sdh: t.sdh } : { language: null }).catch(() => {});
+  }
+
+  /** Subtitles earlier (-1) or later (1): 0.2 s a press, faster while held. Saved for this copy once the presses stop. */
+  function moveSub(dir: 1 | -1) {
+    const e = engine.current;
+    if (!e?.subtitle) return;
+    const h = subHold.current;
+    const now = performance.now();
+    h.presses = now - h.at < 250 ? h.presses + 1 : 1;
+    h.at = now;
+    e.nudgeSubtitle(dir * (h.presses > 20 ? 5 : h.presses > 5 ? 1 : 0.2));
+    const { id, nudgeS } = e.subtitle;
+    setSubs((all) => all.map((t) => (t.id === id ? { ...t, nudgeS } : t)));
+    clearTimeout(h.timer);
+    h.timer = setTimeout(() => {
+      void api.nudgeSubtitle(id, nudgeS).then((r) => e.nudged(r.ids, nudgeS), () => {});
+    }, 500);
   }
 
   return (
@@ -474,6 +562,19 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
               {(t ? curSub?.id === t.id : !curSub) && <span aria-hidden>✓</span>}
             </div>
           ))}
+          {curSub && (
+            <div className="mt-3 flex items-center justify-between border-t border-white/15 px-2 pt-3 text-xl">
+              <button className="rounded-lg bg-white/15 px-4 py-2" onClick={() => moveSub(-1)} data-testid="subtitle-earlier">
+                ‹ Earlier
+              </button>
+              <span data-testid="subtitle-nudge" className="text-white/70">
+                {curSub.nudgeS ? `${curSub.nudgeS > 0 ? "+" : "−"}${Math.abs(curSub.nudgeS).toFixed(1)} s` : "In time"}
+              </span>
+              <button className="rounded-lg bg-white/15 px-4 py-2" onClick={() => moveSub(1)} data-testid="subtitle-later">
+                Later ›
+              </button>
+            </div>
+          )}
           {subs.length === 0 && <div className="px-4 py-2 text-lg text-white/50">No subtitles found for this copy.</div>}
         </div>
       )}
@@ -490,6 +591,7 @@ const CODEC_NAMES: Record<string, string> = {
 
 /** "Dolby Digital Plus 5.1", or what the converted streams deliver. */
 export function describeAudio(codec: string | null, channels: number | null, path: PlaybackPath): string {
+  if (path === "compat" && isWebOs()) return "Dolby Digital Plus · converted for this TV";
   if (path === "compat") return "Stereo · converted for this device";
   if (path === "hls") return "Stereo · put.io stream";
   const name = codec ? (CODEC_NAMES[codec] ?? codec.toUpperCase()) : "Audio";

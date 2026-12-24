@@ -39,6 +39,8 @@ export const W = {
     drFirst: 4,
     drOther: 3,
     sdrAtTargetPenalty: 2,
+    /** Dolby Digital Plus Atmos: settles near-ties between similar copies. */
+    atmos: 1,
     seeders: 1,
   },
 } as const;

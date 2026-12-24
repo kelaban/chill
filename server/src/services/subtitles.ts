@@ -29,6 +29,7 @@ interface Row {
   sync_scale?: number | null;
   sync_shift?: number | null;
   sync_state?: "synced" | "hash" | "unsure" | null;
+  nudge_s?: number;
 }
 
 const SIDE_EXT = /\.(srt|vtt|ass|ssa)$/i;
@@ -45,7 +46,7 @@ function rowsFor(ctx: Ctx, variantId: string): Row[] {
 
 // The URL changes once an open-source file is synced, so the player fetches the synced text.
 const toDto = (r: Row): SubtitleTrack => ({
-  id: r.id, language: r.language, label: r.label, forced: !!r.forced, sdh: !!r.sdh,
+  id: r.id, language: r.language, label: r.label, forced: !!r.forced, sdh: !!r.sdh, nudgeS: r.nudge_s ?? 0,
   url: `/api/subtitles/${r.id}.vtt${r.source === "opensubtitles" && r.sync_state ? `?sync=${r.sync_state}` : ""}`,
 });
 
@@ -116,17 +117,19 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
   }
 
   const ids: { id: string; source: string }[] = [];
+  const kept = new Map(rowsFor(ctx, v.id).map((r) => [`${r.source}:${r.ref}`, r.nudge_s ?? 0])); // asked again: same file, same timing
   ctx.db.transaction(() => {
     ctx.db.prepare("DELETE FROM subtitles WHERE variant_id = ?").run(v.id);
-    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at, sync_state, sync_scale, sync_shift) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at, sync_state, sync_scale, sync_shift, nudge_s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const f of found) {
       const id = newId("s");
       const hash = f.source === "opensubtitles" && external?.hashMatch;
-      ins.run(id, v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now(), hash ? "hash" : null, hash ? 1 : null, hash ? 0 : null);
+      ins.run(id, v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now(), hash ? "hash" : null, hash ? 1 : null, hash ? 0 : null, kept.get(`${f.source}:${f.ref}`) ?? 0);
       ids.push({ id, source: f.source });
     }
     ctx.db.prepare("UPDATE variants SET subs_checked_at = ? WHERE id = ?").run(ctx.clock.now(), v.id);
   })();
+  await inheritNudges(ctx, v.id);
   // Timed for another release, maybe: sync it to this copy's speech (home copies only — reading a put.io copy's audio would download it).
   for (const x of ids) if (x.source === "opensubtitles" && v.location === "local" && !external?.hashMatch) ctx.jobs.enqueue("subtitles.sync", { subtitleId: x.id }, { dedupeKey: `subs-sync:${x.id}` });
   if (found.length) {
@@ -175,6 +178,52 @@ export async function vttFor(ctx: Ctx, id: string, transform: { scale?: number; 
   const raw = await rawVtt(ctx, r);
   if ((transform.scale ?? 1) === 1 && (transform.shift ?? 0) === 0) return raw;
   return toVtt(parseCues(raw), transform);
+}
+
+/**
+ * The viewer moved a track earlier or later: remember it, also for the same file
+ * on other copies of this release. Returns every track it now applies to.
+ */
+export async function saveNudge(ctx: Ctx, id: string, nudgeS: number): Promise<string[]> {
+  const r = ctx.db.prepare("SELECT * FROM subtitles WHERE id = ?").get(id) as Row | undefined;
+  if (!r) throw Object.assign(new Error("no such subtitle"), { status: 404 });
+  const s = Math.round(Math.max(-600, Math.min(600, nudgeS)) * 10) / 10;
+  const set = ctx.db.prepare("UPDATE subtitles SET nudge_s = ? WHERE id = ?");
+  set.run(s, id);
+  const ids = [id];
+  const mine = await timing(ctx, r);
+  for (const o of sameRelease(ctx, r.variant_id)) {
+    if (!mine || (await timing(ctx, o)) !== mine) continue;
+    set.run(s, o.id);
+    ids.push(o.id);
+  }
+  return ids;
+}
+
+/** A new copy of the same release (put.io → home) takes over the timing set on the old one. */
+async function inheritNudges(ctx: Ctx, variantId: string): Promise<void> {
+  const moved = sameRelease(ctx, variantId).filter((o) => o.nudge_s);
+  for (const o of moved) {
+    const theirs = await timing(ctx, o);
+    for (const r of theirs ? rowsFor(ctx, variantId) : [])
+      if (!r.nudge_s && (await timing(ctx, r)) === theirs) ctx.db.prepare("UPDATE subtitles SET nudge_s = ? WHERE id = ?").run(o.nudge_s, r.id);
+  }
+}
+
+/** When each line starts: the same file saved in another format still matches. Only from text already here (never asks put.io). */
+async function timing(ctx: Ctx, r: Row): Promise<string | null> {
+  if (r.source !== "sidecar" && !fs.existsSync(cacheFile(ctx, r.id))) return null;
+  const text = await rawVtt(ctx, r).catch(() => null);
+  return text && parseCues(text).map((c) => c.start.toFixed(2)).join();
+}
+
+function sameRelease(ctx: Ctx, variantId: string): Row[] {
+  return ctx.db
+    .prepare(
+      `SELECT s.* FROM subtitles s JOIN variants v ON v.id = s.variant_id JOIN variants me ON me.id = ?
+       WHERE v.id != me.id AND v.tmdb_id = me.tmdb_id AND v.release_id = me.release_id`,
+    )
+    .all(variantId) as Row[];
 }
 
 /** The household's subtitle language: English for now (DECISIONS D38). */
@@ -323,6 +372,7 @@ async function syncExternal(ctx: Ctx, subtitleId: string): Promise<void> {
     .prepare("UPDATE subtitles SET sync_state = ?, sync_scale = ?, sync_shift = ? WHERE id = ?")
     .run(res.confident ? "synced" : "unsure", res.confident ? res.scale : null, res.confident ? res.shift : null, r.id);
   await fs.promises.rm(cacheFile(ctx, r.id), { force: true }); // rebuilt with the new timing
+  if (res.confident) ctx.db.prepare("UPDATE subtitles SET nudge_s = 0 WHERE id = ?").run(r.id); // it was set against the old timing
   log.info(res.confident ? "open subtitles synced to speech" : "open subtitles left as published", { subtitle: r.id, scale: res.scale, shift: res.shift, peak: Number(res.peak.toFixed(2)), reason: res.reason });
   ctx.bus.publish({ type: "subtitles", tmdbId: v.tmdb_id, variantId: v.id });
 }

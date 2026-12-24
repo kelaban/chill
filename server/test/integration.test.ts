@@ -254,6 +254,22 @@ describe("audio the browser can't decode (E-AC3 in MKV)", () => {
     const p = await probe(base + start.url);
     expect(p.audioCodec).toBe("aac");
     expect(p.videoCodec).toBe("h264"); // copied, not re-encoded
+
+    // The TV's version: MPEG-TS with Dolby Digital Plus (a piped MP4 ends after ~33 s there).
+    const ts = await api<{ start: number; url: string }>("GET", `/api/stream/${st.stream!.variantId}/compat-start?t=31&format=ts`);
+    const q = await probe(base + ts.url);
+    expect(q).toMatchObject({ audioCodec: "eac3", videoCodec: "h264" });
+    expect(q.container).toContain("mpegts");
+  });
+
+  it("records what the server knows when a player reports a freeze", async () => {
+    const st = await api<PlayStatus>("GET", `/api/titles/${PARASITE}/play`);
+    const id = st.stream!.variantId;
+    await fetch(`${base}/api/stream/${id}`, { headers: { Range: "bytes=1000-4999" } }).then((r) => r.arrayBuffer());
+    await api("POST", "/api/telemetry", { kind: "freeze", tmdbId: PARASITE, variantId: id, step: 1, positionS: 3023, trail: [[1, "waiting", 3023]] });
+    const [row] = await api<{ kind: string; json: Record<string, unknown> }[]>("GET", "/api/telemetry?kind=freeze");
+    expect(row!.json).toMatchObject({ positionS: 3023, audioCodec: "eac3", trail: [[1, "waiting", 3023]] });
+    expect(row!.json.reads).toContainEqual(expect.objectContaining({ start: 1000, end: 4999, sent: 4000 }));
   });
 });
 
@@ -332,6 +348,26 @@ describe("subtitles", () => {
     const vtt = await (await fetch(base + s.subtitles[0]!.url)).text();
     // The home copy is the 4K one: its subtitles are in its own timeline (1 s + 2.5 s lead-in).
     expect(vtt).toContain("00:00:03.500 --> 00:00:06.500\n[EN] Line 1 · 0:01");
+  });
+
+  it("remembers a track moved by hand, and carries it to the same release's other copy", async () => {
+    const s = await stream(HEAT);
+    const id = s.subtitles[0]!.id;
+    const v = ctx.db.prepare("SELECT * FROM variants WHERE id = ?").get(s.variantId) as { release_id: string | null };
+    expect(v.release_id).toBeTruthy();
+    // A put.io copy of the same release whose subtitle has the same timing.
+    const cols = (ctx.db.prepare("SELECT name FROM pragma_table_info('variants')").pluck().all() as string[]).filter((c) => c !== "id");
+    ctx.db.prepare(`INSERT INTO variants (id, ${cols.join()}) SELECT 'v_twin', ${cols.join()} FROM variants WHERE id = ?`).run(s.variantId);
+    ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, created_at) SELECT 's_twin', 'v_twin', source, ref, language, label, created_at FROM subtitles WHERE id = ?").run(id);
+    try {
+      expect(await api("POST", `/api/subtitles/${id}/nudge`, { nudgeS: -41.24 })).toEqual({ ids: [id, "s_twin"] });
+      expect((await stream(HEAT)).subtitles[0]!.nudgeS).toBe(-41.2);
+      expect((await fetch(`${base}/api/subtitles/${id}/nudge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"nudgeS":"x"}' })).status).toBe(400);
+    } finally {
+      await api("POST", `/api/subtitles/${id}/nudge`, { nudgeS: 0 });
+      ctx.db.prepare("DELETE FROM subtitles WHERE id = 's_twin'").run();
+      ctx.db.prepare("DELETE FROM variants WHERE id = 'v_twin'").run();
+    }
   });
 
   it("extracts subtitle tracks embedded in a file", async () => {

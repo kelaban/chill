@@ -66,8 +66,15 @@ export async function compatStart(ctx: Ctx, v: VariantRow, t: number): Promise<n
   return keyframeAtOrBefore(await mediaInput(ctx, v), Math.max(0, t));
 }
 
+/**
+ * "mp4" for browsers. "ts" for the LG TV: it takes a piped MP4 to be only as long
+ * as what has arrived, and ends the film there (~33 s; measured, DECISIONS D61).
+ * MPEG-TS plays on, and carries Dolby Digital Plus 5.1 instead of stereo.
+ */
+export type CompatFormat = "mp4" | "ts";
+
 /** Spawn the remux and return a streaming Response; the process dies with the request. */
-export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, signal: AbortSignal): Promise<Response> {
+export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, signal: AbortSignal, format: CompatFormat = "mp4"): Promise<Response> {
   const input = await mediaInput(ctx, v);
   const hevc = (v.video_codec ?? "").toLowerCase().includes("hevc") || (v.video_codec ?? "").includes("265");
   const args = [
@@ -75,15 +82,15 @@ export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, sig
     ...(start > 0 ? ["-ss", String(start)] : []),
     "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-c:v", "copy", ...(hevc ? ["-tag:v", "hvc1"] : []),
-    "-c:a", "aac", "-ac", "2", "-b:a", "192k",
+    "-c:v", "copy", ...(hevc && format === "mp4" ? ["-tag:v", "hvc1"] : []),
+    ...(format === "ts" ? ["-c:a", "eac3", "-b:a", "640k"] : ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]),
     "-sn", "-dn",
     // Video queues until the first audio frame is encoded; the default queue (128
     // packets) overflows when a badly interleaved file has no audio near the start
     // point, and that kills the stream.
     "-max_muxing_queue_size", "9999",
-    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-    "-f", "mp4", "pipe:1",
+    ...(format === "ts" ? ["-f", "mpegts"] : ["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4"]),
+    "pipe:1",
   ];
   const ff = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
@@ -94,6 +101,6 @@ export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, sig
   signal.addEventListener("abort", () => ff.kill("SIGKILL"));
   return new Response(Readable.toWeb(ff.stdout) as ReadableStream, {
     status: 200,
-    headers: { "Content-Type": "video/mp4", "Cache-Control": "no-store", "X-Chill-Start": String(start) },
+    headers: { "Content-Type": format === "ts" ? "video/mp2t" : "video/mp4", "Cache-Control": "no-store", "X-Chill-Start": String(start) },
   });
 }

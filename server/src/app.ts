@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import type { HandoffTelemetry, ServerEvent } from "@chill/shared";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -14,7 +14,7 @@ import { availability, ranking } from "./services/releases.js";
 import { evictVariant, publishStorage, report, variant } from "./services/storage.js";
 import { pendingUpgrade } from "./services/upgrade.js";
 import { compatResponse, compatStart, keyframesAround } from "./services/compat.js";
-import { saveChoice, vttFor } from "./services/subtitles.js";
+import { saveChoice, saveNudge, vttFor } from "./services/subtitles.js";
 import { manifestFor, trickplayDir } from "./services/trickplay.js";
 import { isEpisode, nextEpisode, searchShows, seasonEpisodes, showDetail, showsHome } from "./services/shows.js";
 
@@ -25,8 +25,41 @@ const int = (s: string | undefined, d: number) => {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : d;
 };
 
+/**
+ * How far players have read into each home copy, in memory: when the TV reports a
+ * freeze, this tells a player that stopped asking from a server that stopped sending.
+ */
+class Reads {
+  private byVariant = new Map<string, { start: number; end: number; sent: number; openedAt: number; lastAt: number; closed: boolean }[]>();
+  constructor(private now: () => number) {}
+  for(variantId: string) {
+    return {
+      follow: (src: fs.ReadStream, start: number, end: number) => {
+        const r = { start, end, sent: 0, openedAt: this.now(), lastAt: this.now(), closed: false };
+        const list = this.byVariant.get(variantId) ?? [];
+        this.byVariant.set(variantId, [...list, r].slice(-6));
+        const count = new Transform({
+          transform: (chunk: Buffer, _enc, done) => {
+            r.sent += chunk.length;
+            r.lastAt = this.now();
+            done(null, chunk);
+          },
+        });
+        src.on("error", (err) => count.destroy(err));
+        count.on("close", () => ((r.closed = true), src.destroy()));
+        return src.pipe(count);
+      },
+    };
+  }
+  recent(variantId: string) {
+    const now = this.now();
+    return (this.byVariant.get(variantId) ?? []).map((r) => ({ start: r.start, end: r.end, sent: r.sent, openedAgoMs: now - r.openedAt, idleMs: now - r.lastAt, closed: r.closed }));
+  }
+}
+type ReadsFor = ReturnType<Reads["for"]>;
+
 /** Range-aware file response (local library, fake put.io media). */
-function serveFile(c: Context, file: string): Response {
+function serveFile(c: Context, file: string, reads?: ReadsFor): Response {
   const stat = fs.statSync(file);
   const type = contentTypeFor(file);
   const range = c.req.header("range");
@@ -38,7 +71,8 @@ function serveFile(c: Context, file: string): Response {
     if (!m?.[1] && m?.[2]) (start = stat.size - Number(m[2])), (end = stat.size - 1);
     if (start >= stat.size || start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${stat.size}` } });
     end = Math.min(end, stat.size - 1);
-    const body = Readable.toWeb(fs.createReadStream(file, { start, end })) as ReadableStream;
+    const src = fs.createReadStream(file, { start, end });
+    const body = Readable.toWeb(reads ? reads.follow(src, start, end) : src) as ReadableStream;
     return new Response(body, { status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${stat.size}`, "Content-Length": String(end - start + 1) } });
   }
   if (c.req.method === "HEAD") return new Response(null, { status: 200, headers: { ...headers, "Content-Length": String(stat.size) } });
@@ -46,6 +80,7 @@ function serveFile(c: Context, file: string): Response {
 }
 
 export function createApp(ctx: Ctx) {
+  const reads = new Reads(() => ctx.clock.now());
   const app = new Hono();
   const profileOf = (c: Context) => int(c.req.query("profile"), 1);
 
@@ -135,7 +170,7 @@ export function createApp(ctx: Ctx) {
     if (v.location === "local" || ctx.fake) {
       const input = await mediaInput(ctx, v);
       if (input.startsWith("http")) return c.redirect(input, 302);
-      return serveFile(c, input);
+      return serveFile(c, input, reads.for(v.id));
     }
     // put.io original: a fresh, short-lived URL per request; never logged or stored.
     const url = await ctx.svc.putio.downloadUrl(v.putio_file_id!);
@@ -160,7 +195,7 @@ export function createApp(ctx: Ctx) {
     const v = variant(ctx, c.req.param("variantId"));
     if (!v) return c.json({ error: "not found" }, 404);
     const start = await compatStart(ctx, v, Number(c.req.query("t") ?? 0) || 0);
-    return c.json({ start, url: `/api/stream/${v.id}/compat?start=${start}` });
+    return c.json({ start, url: `/api/stream/${v.id}/compat?start=${start}${c.req.query("format") === "ts" ? "&format=ts" : ""}` });
   });
   // The TV can only jump to keyframes: the ones either side of a skip's target.
   app.get("/api/stream/:variantId/keyframes", async (c) => {
@@ -172,7 +207,7 @@ export function createApp(ctx: Ctx) {
   app.get("/api/stream/:variantId/compat", async (c) => {
     const v = variant(ctx, c.req.param("variantId"));
     if (!v) return c.json({ error: "not found" }, 404);
-    return compatResponse(ctx, v, Math.max(0, Number(c.req.query("start") ?? 0) || 0), c.req.raw.signal);
+    return compatResponse(ctx, v, Math.max(0, Number(c.req.query("start") ?? 0) || 0), c.req.raw.signal, c.req.query("format") === "ts" ? "ts" : "mp4");
   });
 
   /**
@@ -207,6 +242,12 @@ export function createApp(ctx: Ctx) {
     const shift = Number(c.req.query("shift") ?? 0) || 0;
     const text = await vttFor(ctx, id, { scale, shift });
     return new Response(text, { headers: { "Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*" } });
+  });
+  /** Move a track earlier (negative) or later, for good. */
+  app.post("/api/subtitles/:id/nudge", async (c) => {
+    const { nudgeS } = await c.req.json<{ nudgeS: number }>();
+    if (typeof nudgeS !== "number" || !Number.isFinite(nudgeS)) return c.json({ error: "nudgeS must be a number" }, 400);
+    return c.json({ ids: await saveNudge(ctx, c.req.param("id"), nudgeS) });
   });
   /** Remember a profile's subtitle choice for a title; language null = off. */
   app.post("/api/titles/:id/subtitle", async (c) => {
@@ -267,12 +308,19 @@ export function createApp(ctx: Ctx) {
 
   // ---- telemetry from the TV
   app.post("/api/telemetry", async (c) => {
-    const body = await c.req.json<{ kind: string } & Partial<HandoffTelemetry>>();
+    const body = await c.req.json<{ kind: string; variantId?: string; reads?: unknown } & Partial<HandoffTelemetry>>();
+    if (body.kind === "freeze" || body.kind === "self-paused") {
+      const v = body.variantId ? variant(ctx, body.variantId) : null;
+      body.reads = body.variantId ? reads.recent(body.variantId) : [];
+      Object.assign(body, { label: v?.label, videoCodec: v?.video_codec, audioCodec: v?.audio_codec, location: v?.location });
+      const { trail: _trail, ...brief } = body as Record<string, unknown>;
+      log.warn(body.kind === "freeze" ? "playback froze" : "playback paused by itself", brief);
+    }
     ctx.db.prepare("INSERT INTO telemetry (kind, json, at) VALUES (?, ?, ?)").run(String(body.kind ?? "event").slice(0, 40), JSON.stringify(body).slice(0, 10_000), ctx.clock.now());
     return c.json({ ok: true });
   });
   app.get("/api/telemetry", (c) =>
-    c.json((ctx.db.prepare("SELECT kind, json, at FROM telemetry ORDER BY id DESC LIMIT 100").all() as { kind: string; json: string; at: number }[]).map((r) => ({ ...r, json: JSON.parse(r.json) }))),
+    c.json((ctx.db.prepare("SELECT kind, json, at FROM telemetry WHERE @kind IS NULL OR kind = @kind ORDER BY id DESC LIMIT 100").all({ kind: c.req.query("kind") ?? null }) as { kind: string; json: string; at: number }[]).map((r) => ({ ...r, json: JSON.parse(r.json) }))),
   );
 
   // ---- live events

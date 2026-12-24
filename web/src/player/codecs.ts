@@ -1,4 +1,5 @@
 import type { StreamInfo } from "@chill/shared";
+import { isWebOs } from "../keys";
 
 // What can *this* device decode? Asked of the browser with canPlayType, which
 // is honest about codecs it can't decode (desktop Chrome: AC3/E-AC3/DTS → "").
@@ -40,6 +41,9 @@ export function needsCompat(s: StreamInfo): boolean {
 
 /** Chrome/Edge expose decoded byte counters; elsewhere this returns null (unknown). */
 export function audioIsSilent(v: HTMLVideoElement): boolean | null {
+  // webOS: the byte counters stay 0, but a track it can't decode (TrueHD) isn't listed.
+  const tracks = (v as unknown as { audioTracks?: { length: number } }).audioTracks;
+  if (isWebOs()) return tracks ? tracks.length === 0 : null;
   const a = (v as unknown as { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
   const vid = (v as unknown as { webkitVideoDecodedByteCount?: number }).webkitVideoDecodedByteCount;
   if (typeof a !== "number" || typeof vid !== "number") return null;

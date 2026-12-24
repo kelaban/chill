@@ -1,4 +1,5 @@
 import type { HandoffMode, StreamInfo, SubtitleTrack, UpgradeReady } from "@chill/shared";
+import { JUMP_S } from "./freeze";
 
 // The playback engine behind the player: two stacked <video> elements so a
 // better copy can take over without anyone noticing (ARCHITECTURE.md →
@@ -20,6 +21,10 @@ export interface EngineEvents {
   onSwitched?(r: SwitchReport, stream: StreamInfo): void;
   onError?(err: MediaError | null, variantId: string): void;
   onEnded?(): void;
+  /** The stream ran out long before the film did. */
+  onEndedEarly?(positionS: number): void;
+  /** The device paused the film by itself: nobody asked. */
+  onSelfPaused?(): void;
   onDebug?(msg: string): void;
   /** The subtitle now showing changed (null = none). */
   onSubtitle?(track: SubtitleTrack | null): void;
@@ -52,7 +57,7 @@ export function matchSub(choice: SubChoice, tracks: SubtitleTrack[]): SubtitleTr
 
 /** Pure: the subtitle URL for an element whose clock is `offset` seconds behind film time. */
 export function subtitleUrl(sub: ActiveSub, offset: number): string {
-  return `${sub.track.url}?scale=${sub.scale}&shift=${(sub.shift - offset).toFixed(3)}`;
+  return `${sub.track.url}${sub.track.url.includes("?") ? "&" : "?"}scale=${sub.scale}&shift=${(sub.shift - offset).toFixed(3)}`;
 }
 
 /** Pure: next cut at least `minLeadS` ahead. */
@@ -100,6 +105,8 @@ type RVFC = (cb: (now: number, meta: { mediaTime: number; presentedFrames: numbe
 
 const PREROLL_S = 1.2;
 const LEAD_S = 15;
+/** "Ended" with more than this left isn't the end: files and their stated length differ by a few seconds at most. */
+const EARLY_END_S = 30;
 /** Skipping must stay quick: past this, let the TV land where it likes. */
 const KEYFRAMES_WAIT_MS = 1500;
 
@@ -140,6 +147,7 @@ export class HandoffEngine {
   private hls: { destroy(): void } | null = null;
   private choice: SubChoice | null = null;
   private sub: ActiveSub | null = null;
+  private nudges = new Map<string, number>();
   /** Subtitle prepared on the standby element for a switch in progress. */
   private nextSub: ActiveSub | null | undefined = undefined;
 
@@ -147,6 +155,13 @@ export class HandoffEngine {
   private seekTarget: number | null = null;
   private seekSeq = 0;
   /** TV: a copy switch is under way; what was asked for meanwhile. */
+  /** Loads in progress; positions hold at the target meanwhile. */
+  private loads = 0;
+  /** Does the viewer want it playing? */
+  private wanted = false;
+  /** Recent media events, for the record of a freeze: [ms, event, element clock]. */
+  private trail: [number, string, number][] = [];
+  private metaTimeoutMs = 60_000;
   private swap: { play: boolean; seek: number | null } | null = null;
 
   constructor(
@@ -196,10 +211,21 @@ export class HandoffEngine {
     v.addEventListener("play", () => v === this.active && this.ev.onPlaying?.(true));
     v.addEventListener("pause", () => {
       if (v !== this.active || this.busy) return;
+      if (this.wanted && !v.ended && !this.loads && !v.error) this.ev.onSelfPaused?.();
       this.ev.onPlaying?.(false);
       if (this.naturalBreak) void this.swapAtBreak();
     });
-    v.addEventListener("ended", () => v === this.active && this.ev.onEnded?.());
+    for (const n of ["waiting", "stalled", "playing", "pause", "seeking", "seeked", "error", "emptied", "ended"])
+      v.addEventListener(n, () => {
+        this.trail.push([Math.round(performance.now()), v === this.active ? n : `standby ${n}`, Math.round(v.currentTime * 100) / 100]);
+        if (this.trail.length > 40) this.trail.shift();
+      });
+    v.addEventListener("ended", () => {
+      if (v !== this.active) return;
+      const at = this.now();
+      if (this.ev.onEndedEarly && this.duration() - at > EARLY_END_S) this.ev.onEndedEarly(at);
+      else this.ev.onEnded?.();
+    });
     v.addEventListener("error", () => v === this.active && !this.busy && this.ev.onError?.(v.error, this.variantId));
     this.container.appendChild(v);
     return v;
@@ -230,9 +256,30 @@ export class HandoffEngine {
   /** Show `track` (one of the current copy's tracks), or none. Remembered across copy switches. */
   setSubtitle(track: SubtitleTrack | null) {
     this.choice = track ? { language: track.language, forced: track.forced, sdh: track.sdh } : null;
-    this.sub = track ? { track, scale: 1, shift: 0 } : null;
+    this.sub = track ? { track, scale: 1, shift: track.nudgeS } : null;
     this.applySubtitle(this.active, this.sub, this.offset);
     this.ev.onSubtitle?.(this.sub?.track ?? null);
+  }
+  /** Move the subtitle on screen by `deltaS` (positive = later), at once: its cues are shifted in place. */
+  nudgeSubtitle(deltaS: number) {
+    if (!this.sub) return;
+    const nudgeS = Math.round((this.sub.track.nudgeS + deltaS) * 10) / 10;
+    this.sub = { ...this.sub, track: { ...this.sub.track, nudgeS }, shift: this.sub.shift + deltaS };
+    this.nudged([this.sub.track.id], nudgeS);
+    this.ev.onSubtitle?.(this.sub.track);
+    const t = this.active.querySelector("track")?.track;
+    if (!t?.cues?.length) return this.applySubtitle(this.active, this.sub, this.offset); // still loading: ask for the new timing
+    // Later: move the last cues first, so none passes another and the order holds.
+    const cues = Array.from(t.cues);
+    for (const c of deltaS > 0 ? cues.reverse() : cues) {
+      if (deltaS > 0) (c.endTime += deltaS), (c.startTime += deltaS);
+      else (c.startTime += deltaS), (c.endTime += deltaS);
+    }
+    this.ev.onCues?.(Array.from(t.activeCues ?? []).map((c) => (c as VTTCue).text));
+  }
+  /** These tracks' timing changed after their streams were fetched: use it when one of those copies loads. */
+  nudged(ids: string[], nudgeS: number) {
+    for (const id of ids) this.nudges.set(id, nudgeS);
   }
   get subtitle(): SubtitleTrack | null {
     return this.sub?.track ?? null;
@@ -242,7 +289,10 @@ export class HandoffEngine {
   private subFor(stream: StreamInfo, up?: UpgradeReady): ActiveSub | null {
     if (!this.choice) return null;
     const own = matchSub(this.choice, stream.subtitles ?? []);
-    if (own) return { track: own, scale: 1, shift: 0 };
+    if (own) {
+      const nudgeS = this.nudges.get(own.id) ?? own.nudgeS;
+      return { track: { ...own, nudgeS }, scale: 1, shift: nudgeS };
+    }
     if (up && this.sub) return { track: this.sub.track, scale: up.a * this.sub.scale, shift: up.a * this.sub.shift + up.b };
     return null;
   }
@@ -270,10 +320,29 @@ export class HandoffEngine {
     });
   }
 
-  async load(stream: StreamInfo, startAtS: number, autoplay = true): Promise<void> {
-    if (this.needsCompat(stream)) return this.loadCompat(stream, startAtS, autoplay);
+  /** Run a load; the film's position reads `atS` until it's there (never a passing 0, which would be saved as progress). */
+  private async loading(atS: number, autoplay: boolean, run: () => Promise<void>): Promise<void> {
     this.generation++;
     this.dropSeek();
+    const seq = this.seekSeq;
+    this.seekTarget = atS;
+    this.wanted = autoplay;
+    this.loads++;
+    try {
+      await run();
+      if (seq === this.seekSeq) this.seekTarget = null;
+    } finally {
+      this.loads--;
+    }
+  }
+
+  async load(stream: StreamInfo, startAtS: number, autoplay = true): Promise<void> {
+    if (this.needsCompat(stream)) return this.loadCompat(stream, startAtS, autoplay);
+    return this.loadDirect(stream, startAtS, autoplay);
+  }
+
+  private loadDirect(stream: StreamInfo, startAtS: number, autoplay: boolean): Promise<void> {
+    return this.loading(startAtS, autoplay, async () => {
     this.stream = stream;
     this.dropHls();
     this.offset = 0;
@@ -282,14 +351,17 @@ export class HandoffEngine {
     v.muted = false;
     v.volume = 1;
     v.src = stream.url;
-    await once(v, "loadedmetadata", 60_000);
+    await once(v, "loadedmetadata", this.metaTimeoutMs);
     if (startAtS > 0) {
       v.currentTime = startAtS;
-      await once(v, "seeked").catch(() => {});
+      await once(v, "seeked", Math.min(20_000, this.metaTimeoutMs)).catch((err) => {
+        if (this.metaTimeoutMs < 60_000) throw err; // recovering: this copy doesn't play here, try the next thing
+      });
     }
     this.trackFrames(v);
     this.applySubtitle(v, this.sub, 0);
     if (autoplay) await v.play().catch(() => this.ev.onPlaying?.(false));
+    });
   }
 
   /**
@@ -298,11 +370,10 @@ export class HandoffEngine {
    * us where, so positions stay exact.
    */
   async loadCompat(stream: StreamInfo, atS: number, autoplay = true): Promise<void> {
-    this.generation++;
-    this.dropSeek();
+    return this.loading(atS, autoplay, async () => {
     this.stream = stream;
     this.dropHls();
-    const res = await fetch(`/api/stream/${encodeURIComponent(stream.variantId)}/compat-start?t=${Math.max(0, atS).toFixed(3)}`);
+    const res = await fetch(`/api/stream/${encodeURIComponent(stream.variantId)}/compat-start?t=${Math.max(0, atS).toFixed(3)}${this.opts.tv ? "&format=ts" : ""}`);
     const { start, url } = (await res.json()) as { start: number; url: string };
     const v = this.active;
     this.offset = start;
@@ -310,15 +381,70 @@ export class HandoffEngine {
     v.muted = false;
     v.volume = 1;
     v.src = url;
-    await once(v, "loadedmetadata", 60_000);
+    await once(v, "loadedmetadata", this.metaTimeoutMs);
     const into = atS - start;
-    if (into > 0.2) {
+    if (into > 0.2 && !this.opts.tv) {
       v.currentTime = into;
       await once(v, "seeked").catch(() => {});
     }
     this.ev.onDebug?.(`compat stream from ${start.toFixed(2)} s`);
     this.applySubtitle(v, this.sub, start); // cue times shifted onto the compat clock
     if (autoplay) await v.play().catch(() => this.ev.onPlaying?.(false));
+    });
+  }
+
+  /** The viewer hasn't paused it. */
+  get wantsPlay(): boolean {
+    return this.wanted && !this.destroyed;
+  }
+  /** Should the film be moving right now? */
+  get shouldMove(): boolean {
+    return this.wanted && !this.active.paused && !this.active.ended && !this.loads && !this.swap && !document.hidden;
+  }
+  get bufferedEndS(): number {
+    return this.offset + this.active.currentTime + bufferedAhead(this.active);
+  }
+
+  /** What the player knows about itself, for the record of a freeze. */
+  snapshot() {
+    const v = this.active;
+    const r = (x: number) => Math.round(x * 100) / 100;
+    return {
+      variantId: this.variantId,
+      path: this.compat ? "compat" : this.hls ? "hls" : "direct",
+      positionS: r(this.now()),
+      clockS: r(v.currentTime),
+      aheadS: r(bufferedAhead(v)),
+      readyState: v.readyState,
+      networkState: v.networkState,
+      seeking: v.seeking,
+      error: v.error ? `${v.error.code} ${v.error.message}`.slice(0, 200) : null,
+      subtitle: this.sub?.track.id ?? null,
+      upgradeWaiting: !!this.naturalBreak,
+      nowMs: Math.round(performance.now()),
+      trail: this.trail.slice(),
+    };
+  }
+
+  /** The film stopped by itself: 1 = reload this copy where it is, 2 = the server's converted stream, 3 = reload past the spot. */
+  async recover(step: 1 | 2 | 3): Promise<void> {
+    const s = this.stream;
+    if (!s) return;
+    const at = this.now();
+    if (this.hls) {
+      this.active.currentTime = at + (step === 3 ? JUMP_S : 0.1); // hls.js refetches from there
+      return;
+    }
+    this.busy = true; // an error now is this attempt failing, not a new problem
+    this.metaTimeoutMs = 10_000;
+    try {
+      const play = this.wanted; // it may have been paused while waiting for the server
+      if (step === 2) await this.loadCompat(s, at, play);
+      else await this.load(s, step === 3 ? Math.min(at + JUMP_S, Math.max(at, (this.duration() || Infinity) - 1)) : at, play);
+    } finally {
+      this.metaTimeoutMs = 60_000;
+      this.busy = false;
+    }
   }
 
   /** The current copy plays without sound here: same copy, same moment, via compat. */
@@ -337,6 +463,7 @@ export class HandoffEngine {
     const v = this.active;
     this.offset = 0;
     this.compat = false;
+    this.wanted = true;
     if (v.canPlayType("application/vnd.apple.mpegurl") && !/Chrome|Chromium/.test(navigator.userAgent)) {
       v.src = url;
       await once(v, "loadedmetadata", 60_000);
@@ -364,10 +491,12 @@ export class HandoffEngine {
   }
 
   play() {
+    this.wanted = true;
     if (this.swap) this.swap.play = true;
     else void this.active.play();
   }
   pause() {
+    this.wanted = false;
     if (this.swap) this.swap.play = false;
     else this.active.pause();
   }
@@ -387,6 +516,11 @@ export class HandoffEngine {
     this.generation++; // any handoff in preparation is now stale
     const v = this.active;
     const target = Math.max(0, Math.min(t, (this.duration() || Infinity) - 1));
+    if (this.compat && this.stream && this.opts.tv) {
+      if (this.naturalBreak) void this.swapAtBreak(target, from);
+      else void this.seekOnTv(target, from); // the TV can't seek in a piped stream at all: restart it there
+      return;
+    }
     if (this.compat && this.stream) {
       // A piped stream can't seek outside what it has buffered: restart it there.
       const inBuffer = target >= this.offset && Array.from({ length: v.buffered.length }, (_, i) => [v.buffered.start(i), v.buffered.end(i)]).some(([s, e]) => target - this.offset >= s! && target - this.offset <= e!);
@@ -410,6 +544,7 @@ export class HandoffEngine {
     this.seekTarget = target;
     const at = await this.landOn(this.variantId, target, from);
     if (seq !== this.seekSeq || this.destroyed) return;
+    if (this.compat && this.stream) return this.loadCompat(this.stream, at, this.wanted).catch(() => this.ev.onError?.(this.active.error, this.variantId));
     this.active.currentTime = at;
     this.seekTarget = null;
   }

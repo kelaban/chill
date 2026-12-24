@@ -243,6 +243,15 @@ try {
   check(cue.now >= cue.film - 0.1 && cue.now <= cue.film + 3.1, `still in sync after seeking (cue ${cue.film} s, film ${cue.now.toFixed(1)} s)`);
   await press("ArrowDown");
   await page.waitForSelector("[data-testid=subtitle-menu]");
+  // Left/Right in the menu move the subtitles: 3 × later = +0.6 s, at once and remembered.
+  const firstCue = () => page.evaluate(() => { const c = window.__chillEngine.active.querySelector("track").track.cues; return c[c.length - 1].startTime; });
+  const cueWas = await firstCue();
+  const savedNudge = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/nudge")).then(async (r) => ({ ok: r.ok(), sent: r.request().postDataJSON().nudgeS, ids: (await r.json()).ids }));
+  for (let i = 0; i < 3; i++) { await press("ArrowRight"); await page.waitForTimeout(300); }
+  const cueIs = await firstCue();
+  check(Math.abs(cueIs - cueWas - 0.6) < 0.01 && /\+0\.6 s/.test(await page.textContent("[data-testid=subtitle-nudge]")), `subtitles move later with the remote (+${(cueIs - cueWas).toFixed(1)} s)`);
+  const saved = await savedNudge;
+  check(saved.ok && saved.sent === 0.6 && saved.ids.length > 0, `the server saved the timing (${saved.sent} s)`);
   await press("ArrowUp"); // from English to Off
   await press("Enter");
   await page.waitForTimeout(500);

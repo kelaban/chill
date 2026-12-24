@@ -57,6 +57,7 @@ export const api = {
   refreshUpgrade: (id: number, body: { fromVariantId: string; toVariantId: string; positionS: number }) => req("POST", `/api/titles/${id}/upgrade/refresh`, body),
   fallback: (variantId: string) => req<{ state: string; url?: string; kind?: "hls" }>("POST", `/api/variants/${variantId}/fallback`),
   addToList: (id: number) => req("POST", `/api/my-list/${id}`),
+  nudgeSubtitle: (id: string, nudgeS: number) => req<{ ids: string[] }>("POST", `/api/subtitles/${encodeURIComponent(id)}/nudge`, { nudgeS }),
   setSubtitle: (id: number, choice: { language: string | null; forced?: boolean; sdh?: boolean }) => req("POST", `/api/titles/${id}/subtitle`, choice),
   removeFromList: (id: number) => req("DELETE", `/api/my-list/${id}`),
   storage: () => req<StorageReport>("GET", "/api/storage"),
@@ -87,6 +88,40 @@ export function progress(body: { tmdbId: number; variantId: string; positionS: n
 export function telemetry(body: Record<string, unknown>) {
   return fetch("/api/telemetry", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
 }
+
+/** Like telemetry, but kept until the server has it: a freeze may be the server being away. */
+export async function record(body: Record<string, unknown>): Promise<void> {
+  const key = "chill.unsent";
+  const read = (): unknown[] => {
+    try {
+      return JSON.parse(localStorage.getItem(key) ?? "[]") as unknown[];
+    } catch {
+      return [];
+    }
+  };
+  const write = (q: unknown[]) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(q.slice(-20)));
+    } catch {}
+  };
+  if (Object.keys(body).length) write([...read(), { ...body, atMs: Date.now() }]);
+  for (let q = read(); q.length; q = read()) {
+    const ok = await fetch("/api/telemetry", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(q[0]), keepalive: true })
+      .then((r) => r.ok)
+      .catch(() => false);
+    if (!ok) return;
+    write(read().slice(1));
+  }
+}
+
+export const reachable = () => {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), 4000);
+  return fetch("/api/health", { signal: c.signal })
+    .then((r) => r.ok)
+    .catch(() => false)
+    .finally(() => clearTimeout(t));
+};
 
 // Absolute URLs (chill.institute's show art) load directly; paths go through the /img proxy.
 export const img = (size: "w185" | "w342" | "w500" | "w780" | "w1280" | "original", path: string | null | undefined) =>

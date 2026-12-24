@@ -44,7 +44,7 @@ export interface QualityProfile {
 export interface DeviceCaps {
   /** Audio the TV cannot decode at all — releases with it are dropped. */
   unsupportedAudio: AudioCodec[];
-  /** Audio that is unverified on the TV — penalized, not dropped. */
+  /** Audio the TV can't play itself (it gets the server's converted 5.1 stream) — penalized, not dropped. */
   riskyAudio: AudioCodec[];
   dolbyVision: boolean;
 }
@@ -61,7 +61,7 @@ export const DEFAULT_PROFILE: QualityProfile = {
   languages: ["en"],
 };
 
-/** LG OLED G3: DTS plays (household, 2026-12-23); TrueHD still unverified. */
+/** LG OLED G3: DTS plays; TrueHD is silent (household + measured, 2026-12-23). */
 export const DEFAULT_DEVICE: DeviceCaps = {
   unsupportedAudio: [],
   riskyAudio: ["truehd"],
@@ -158,8 +158,11 @@ export function targetScore(r: Release, f: ReleaseFacts, p: QualityProfile, d: D
   const drIndex = t.dynamicRanges.indexOf(f.dynamicRange);
   const dr = drIndex === 0 ? W.target.drFirst : drIndex > 0 ? W.target.drOther : f.resolution === t.resolution ? -W.target.sdrAtTargetPenalty : 0;
   const codec = f.resolution && f.resolution >= 2160 && (f.video === "hevc" || f.video === "av1") ? 1 : 0;
-  return res + dr + TARGET_SRC[f.source] + codec + W.target.seeders * log2p(r.seeders) - (d.riskyAudio.includes(f.audio) ? W.riskyAudioPenalty : 0);
+  return res + dr + TARGET_SRC[f.source] + codec + W.target.seeders * log2p(r.seeders) + (isStreamingAtmos(r, f) ? W.target.atmos : 0) - (d.riskyAudio.includes(f.audio) ? W.riskyAudioPenalty : 0);
 }
+
+/** Atmos carried in Dolby Digital Plus, which the TV plays; inside TrueHD it's silent there and gets converted to plain 5.1. */
+const isStreamingAtmos = (r: Release, f: ReleaseFacts) => f.audio === "eac3" && /atmos/i.test(r.info?.audio ?? "");
 
 const bySCore = (a: Scored, b: Scored) => b.score - a.score || b.release.seeders - a.release.seeders || a.release.id.localeCompare(b.release.id);
 

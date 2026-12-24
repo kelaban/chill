@@ -181,7 +181,9 @@ export interface SubtitleTrack {
   label: string;
   forced: boolean;
   sdh: boolean;
-  /** WebVTT in the copy's own timeline; add ?shift=&scale= to map it. */
+  /** Seconds the viewer moved it by hand (positive = later); the player adds it. */
+  nudgeS: number;
+  /** WebVTT in the copy's own timeline, without the nudge; add ?shift=&scale= to map it. */
   url: string;
 }
 
