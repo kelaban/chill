@@ -3,6 +3,7 @@
 exports[`ranker on real chill.institute results > locks today's picks (review the diff when weights change) 1`] = `
 {
   "American Graffiti 1973": {
+    "backup": "2160p BluRay · 6.1 GB",
     "instant": "1080p WEBRip · 2.0 GB · 80 seeders",
     "seamless": false,
     "upgrade": "2160p HDR10 BluRay · 20.5 GB",
@@ -28,24 +29,27 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": "2160p HDR10 WEB-DL · 21.8 GB",
   },
   "Dune: Part Two 2024": {
-    "instant": "2160p HDR10 BluRay · 13.7 GB · 105 seeders",
-    "seamless": null,
-    "upgrade": null,
+    "instant": "1080p Dolby Vision BluRay · 6.4 GB · 113 seeders",
+    "seamless": true,
+    "upgrade": "2160p Dolby Vision WEB-DL · 31.4 GB",
   },
   "Everything Everywhere All at Once 2022": {
+    "backup": "2160p HDR10 BluRay · 9.2 GB",
     "instant": "1080p WEBRip · 2.8 GB · 579 seeders",
     "seamless": false,
     "upgrade": "2160p HDR10 BluRay · 16.1 GB",
   },
   "Heart of the Beast 2026": {
+    "backup": "2160p Dolby Vision WEB-DL · 21.4 GB",
     "instant": "2160p Dolby Vision WEBRip · 4.9 GB · 410 seeders",
     "seamless": true,
-    "upgrade": "2160p Dolby Vision WEB-DL · 21.4 GB",
+    "upgrade": "2160p Dolby Vision WEB-DL · 19.0 GB",
   },
   "Heat 1995": {
+    "backup": "2160p HDR10 BluRay · 20.2 GB",
     "instant": "1080p BluRay · 2.1 GB · 176 seeders",
     "seamless": false,
-    "upgrade": "2160p HDR10 BluRay · 20.2 GB",
+    "upgrade": "2160p Dolby Vision BluRay · 22.2 GB",
   },
   "Inception 2010": {
     "instant": "2160p HDR10 BluRay · 9.6 GB · 271 seeders",
@@ -53,14 +57,16 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": null,
   },
   "Knives Out 2019": {
+    "backup": "2160p HDR10 BluRay · 17.6 GB",
     "instant": "1080p BluRay · 2.3 GB · 503 seeders",
     "seamless": false,
-    "upgrade": "2160p HDR10 BluRay · 17.6 GB",
+    "upgrade": "2160p Dolby Vision BluRay · 18.2 GB",
   },
   "Mad Max: Fury Road 2015": {
+    "backup": "2160p HDR10 BluRay · 18.0 GB",
     "instant": "1080p HDR10 BluRay · 4.9 GB · 37 seeders",
     "seamless": true,
-    "upgrade": "2160p HDR10 BluRay · 18.0 GB",
+    "upgrade": "2160p HDR10 BluRay · 30.5 GB",
   },
   "Oppenheimer 2023": {
     "instant": "2160p Dolby Vision · 7.2 GB · 68 seeders",
@@ -68,9 +74,10 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": "2160p Dolby Vision BluRay · 23.6 GB",
   },
   "Parasite 2019": {
+    "backup": "2160p HDR10 BluRay · 16.9 GB",
     "instant": "1080p BluRay · 2.2 GB · 811 seeders",
     "seamless": false,
-    "upgrade": "2160p HDR10 BluRay · 16.9 GB",
+    "upgrade": "2160p HDR10 BluRay · 21.7 GB",
   },
   "Sicario 2015": {
     "instant": "2160p HDR10 BluRay · 7.0 GB · 51 seeders",
@@ -98,6 +105,7 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": "2160p Dolby Vision BluRay · 16.3 GB",
   },
   "The Matrix 1999": {
+    "backup": "2160p Dolby Vision WEB-DL · 26.3 GB",
     "instant": "2160p Dolby Vision · 4.3 GB · 44 seeders",
     "seamless": true,
     "upgrade": "2160p Dolby Vision WEB-DL · 22.7 GB",

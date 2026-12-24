@@ -42,5 +42,7 @@ export const W = {
     /** Dolby Digital Plus Atmos: settles near-ties between similar copies. */
     atmos: 1,
     seeders: 1,
+    /** With this many, the best pick runs alone; fewer, and a slow one gets raced (D63). */
+    enoughSeeders: 50,
   },
 } as const;

@@ -602,6 +602,54 @@ describe("an upgrade that fails or stalls moves on to the next release (D59)", (
   });
 });
 
+describe("upgrade race: best copy first, the safe one as backup (D63)", () => {
+  const rows = (id: number) => ctx.db.prepare("SELECT state, release_id, races, message FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' ORDER BY id").all(id) as { state: string; release_id: string; races: number | null; message: string | null }[];
+  const transfer = (id: number, key: string) => (ctx.svc.putio as FakePutio).state().transfers.filter((x) => x.name === `${id}.${key}`).at(-1)!;
+  // The fast copy is SDR here, so neither 4K copy (HDR10 with 140 seeders, DV with 30) would switch seamlessly.
+  const start = async (id: number) => {
+    const real = ctx.svc.chill.search;
+    ctx.svc.chill.search = async (q) => (await real(q)).map((r) => (r.id === `${id}-1080hdr` ? { ...r, info: { ...r.info!, hdr: undefined } } : r));
+    try {
+      await api("POST", `/api/titles/${id}/play`);
+      await advance(2000);
+    } finally {
+      ctx.svc.chill.search = real;
+    }
+  };
+
+  it("put.io delivers the better copy quickly: the safe one never starts", async () => {
+    const ID = 244786;
+    await start(ID);
+    await advance(40_000);
+    expect(rows(ID)).toMatchObject([{ state: "ready", release_id: `${ID}-2160dv` }]);
+    await api("DELETE", `/api/titles/${ID}/play`);
+  });
+
+  it("the better copy is slow: the safe one joins after 90 s and wins; the slow one is dropped", async () => {
+    const ID = 76341;
+    await start(ID);
+    transfer(ID, "2160dv").durationMs = 3_600_000;
+    await advance(80_000, 5000);
+    expect(rows(ID)).toHaveLength(1);
+    await advance(50_000, 5000);
+    expect(rows(ID)).toMatchObject([{ state: "cancelled", release_id: `${ID}-2160dv`, message: "Lost the race" }, { state: "ready", release_id: `${ID}-2160hdr` }]);
+    expect(rows(ID)[1]!.races).not.toBeNull();
+    expect(transfer(ID, "2160dv").cancelled).toBe(true);
+    await api("DELETE", `/api/titles/${ID}/play`);
+  });
+
+  it("the backup failing leaves the better one running", async () => {
+    const ID = 120467;
+    await start(ID);
+    transfer(ID, "2160dv").durationMs = 3_600_000;
+    await advance(100_000, 1000);
+    transfer(ID, "2160hdr").cancelled = true;
+    await advance(20_000, 1000);
+    expect(rows(ID).map((r) => r.state)).toEqual(["transferring", "failed"]);
+    await api("DELETE", `/api/titles/${ID}/play`);
+  });
+});
+
 describe("subtitles put.io finds late", () => {
   // Like the player: heartbeat from the moment the fast copy is ready, so it stays
   // on put.io while it plays and can be asked again. Returns the playing copy.

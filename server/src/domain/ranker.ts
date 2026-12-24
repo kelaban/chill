@@ -53,7 +53,7 @@ export const DEFAULT_PROFILE: QualityProfile = {
   target: {
     resolution: 2160,
     dynamicRanges: ["DV", "HDR10"],
-    maxBytes: 25e9,
+    maxBytes: 35e9, // one film × 1.1 fits the 50 GB home budget, two fit put.io while racing (D63)
     minSeeders: 5,
     fallback: { resolution: 1080, maxBytes: 12e9 },
   },
@@ -246,6 +246,34 @@ export function needsUpgrade(instant: Scored, target: Scored, p: QualityProfile 
 /** The best target that's an upgrade over `instant` (any target when `instant` is unknown). */
 export function pickUpgrade(instant: Scored | null, targets: Scored[], p: QualityProfile = DEFAULT_PROFILE, d: DeviceCaps = DEFAULT_DEVICE, runtimeMin?: number | null): Scored | null {
   return targets.find((t) => !instant || needsUpgrade(instant, t, p, d, runtimeMin)) ?? null;
+}
+
+/** Two listings of (almost certainly) the same file: racing them proves nothing. */
+const sameFile = (a: Release, b: Release) => a.id === b.id || Math.abs(a.sizeBytes - b.sizeBytes) <= Math.max(a.sizeBytes, b.sizeBytes) * 0.01;
+
+/**
+ * Which upgrade to ask put.io for first, and which to race it with if that turns
+ * out slow (DECISIONS D63). `targets` are those worth having, best score first:
+ * the first is the safe pick, since the score counts seeders. The best copy by
+ * quality alone goes first, because put.io may well have it already. It must not
+ * cost a seamless switch: if the safe pick has the picture type being watched
+ * (`watching`), so must the gamble. Nor may it be much smaller than the safe pick:
+ * an Atmos track doesn't make up for a starved picture.
+ */
+export function planUpgradeRace(targets: Scored[], watching: DynamicRange | null = null): { first: Scored; backup: Scored | null } | null {
+  const safe = targets[0];
+  if (!safe) return null;
+  const quality = (s: Scored) => s.score - W.target.seeders * log2p(s.release.seeders);
+  let first = safe;
+  const seamless = safe.facts.dynamicRange === watching;
+  const worthIt = (t: Scored) => (!seamless || t.facts.dynamicRange === watching) && t.release.sizeBytes >= safe.release.sizeBytes * 0.8;
+  for (const t of targets) if (worthIt(t) && quality(t) > quality(first) + 1e-6) first = t;
+  // The same file listed twice (tags differ a little): take the better-seeded listing.
+  const pick = first;
+  first = targets.find((t) => sameFile(t.release, pick.release) && t.facts.dynamicRange === pick.facts.dynamicRange && quality(t) > quality(pick) - 1.01) ?? pick;
+  if (first !== safe && !sameFile(first.release, safe.release)) return { first, backup: safe };
+  if (first.release.seeders >= W.target.enoughSeeders) return { first, backup: null };
+  return { first, backup: targets.find((t) => !sameFile(t.release, first.release)) ?? null };
 }
 
 /** Is `b` a real upgrade over `a`? */

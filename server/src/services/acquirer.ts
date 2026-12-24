@@ -2,7 +2,7 @@ import type { PlayStatus, StreamInfo } from "@chill/shared";
 import type { PutioFile } from "../adapters/types.js";
 import { newId, putioFolder, type Ctx } from "../context.js";
 import { mapPosition, selectVariant, type PlayableVariant } from "../domain/playback.js";
-import { isUpscaled, pickUpgrade, type Scored } from "../domain/ranker.js";
+import { isUpscaled, needsUpgrade, planUpgradeRace, type Scored } from "../domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
@@ -39,6 +39,8 @@ const MAX_UPGRADE_TRIES = 5;
 const FAILED_FOR_MS = 24 * 3_600_000;
 /** An upgrade that hasn't started, or hasn't moved 1 %, for this long gives way to the next release, if there is one. */
 export const UPGRADE_STALL_MS = { notStarted: 15 * 60_000, moving: 45 * 60_000 };
+/** An upgrade put.io expects within this isn't raced: the better copy is worth the wait. */
+const UPGRADE_SOON_S = 10 * 60;
 /** Older than this, a search's `https` download links may have died: search again first. */
 const LINKS_FRESH_MS = 10 * 60_000;
 
@@ -249,13 +251,13 @@ async function preferredFor(ctx: Ctx, tmdbId: number) {
   return ws ? { releaseId: ws.last_release_id, edition: ws.last_edition } : undefined;
 }
 
-/** The next release worth fetching as the upgrade, skipping ones that failed lately. */
-async function nextTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null, skip?: string | null): Promise<Scored | null> {
+/** Releases worth fetching as the upgrade, best score first, without those that failed lately or are already coming. */
+async function upgradeCandidates(ctx: Ctx, tmdbId: number, instantPick: Scored | null, skip?: string | null): Promise<Scored[]> {
   const tries = ctx.db
     .prepare("SELECT COUNT(DISTINCT release_id) FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state = 'failed' AND updated_at > ?")
     .pluck()
     .get(tmdbId, ctx.clock.now() - FAILED_FOR_MS) as number;
-  if (tries + (skip ? 1 : 0) >= MAX_UPGRADE_TRIES) return null;
+  if (tries + (skip ? 1 : 0) >= MAX_UPGRADE_TRIES) return [];
   // Prefer the same edition (so resume positions line up), but never "the same
   // release": that bonus is for the fast copy, and here it would pin the upgrade
   // to the 1080p copy watched last time.
@@ -263,16 +265,16 @@ async function nextTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null, 
   const r = await ranking(ctx, tmdbId, prefer ? { edition: prefer.edition } : undefined);
   const excluded = excludedReleases(ctx, tmdbId);
   if (skip) excluded.add(skip);
+  for (const id of ctx.db.prepare(`SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE} AND release_id IS NOT NULL`).pluck().all(tmdbId) as string[]) excluded.add(id);
+  for (const v of variantsFor(ctx, tmdbId)) if (v.release_id) excluded.add(v.release_id);
   const runtime = ctx.db.prepare("SELECT runtime_min FROM titles WHERE tmdb_id = ?").pluck().get(tmdbId) as number | null;
-  const target = pickUpgrade(instantPick, r.target.filter((s) => !excluded.has(s.release.id)), qualityProfile(ctx), deviceCaps(ctx), runtime);
-  if (!target || variantsFor(ctx, tmdbId).some((v) => v.release_id === target.release.id)) return null;
-  return target;
+  return r.target.filter((s) => !excluded.has(s.release.id) && (!instantPick || needsUpgrade(instantPick, s, qualityProfile(ctx), deviceCaps(ctx), runtime)));
 }
 
 /** Plan the target acquisition for a title given the copy we have/will have. */
 async function planTarget(ctx: Ctx, tmdbId: number, instantPick: Scored | null) {
   if (tmdbId < 0 || activeTarget(ctx, tmdbId)) return; // episodes: one copy each, no 4K upgrade (DECISIONS D42)
-  const target = await nextTarget(ctx, tmdbId, instantPick);
+  const target = planUpgradeRace(await upgradeCandidates(ctx, tmdbId, instantPick), instantPick?.facts.dynamicRange)?.first;
   if (!target || activeTarget(ctx, tmdbId)) return;
   const id = create(ctx, tmdbId, "target", "queued", { release_id: target.release.id });
   ctx.jobs.enqueue("acquire.start", { acqId: id });
@@ -391,17 +393,15 @@ export function registerAcquireJobs(ctx: Ctx) {
         const idle = ctx.clock.now() - (a.progress_at ?? a.created_at);
         const stalled = idle >= (t.percentDone > 0 ? UPGRADE_STALL_MS.moving : UPGRADE_STALL_MS.notStarted);
         // Only for something else worth having; otherwise keep waiting for this one.
-        if (stalled && (await nextTarget(ctx, a.tmdb_id, copyToBeat(ctx, a.tmdb_id).pick, a.release_id))) {
+        if (stalled && (await upgradeCandidates(ctx, a.tmdb_id, copyToBeat(ctx, a.tmdb_id).pick, a.release_id)).length) {
           log.info("upgrade stalled; trying the next release", { acqId, percent: t.percentDone, idleMin: Math.round(idle / 60_000) });
           await abandon(ctx, a, "failed", "Stalled");
           await retryOrFail(ctx, a);
           return;
         }
       }
-      if (a.tier === "instant") {
-        publish(ctx, a.tmdb_id);
-        maybeRace(ctx, a, t.percentDone);
-      }
+      if (a.tier === "instant") publish(ctx, a.tmdb_id);
+      maybeRace(ctx, a, t.percentDone, t.etaS);
       const age = ctx.clock.now() - a.created_at;
       return { againInMs: age < 60_000 ? pollMs : pollMs * 4 };
     }
@@ -444,7 +444,7 @@ export function registerAcquireJobs(ctx: Ctx) {
     log.info("ready on put.io", { tmdbId: a.tmdb_id, tier: a.tier, variant: vid });
 
     // Won the race? Cancel the other runner(s) and delete what they downloaded.
-    if (a.tier === "instant") {
+    {
       const root = a.races ?? a.id;
       const rivals = ctx.db.prepare(`SELECT * FROM acquisitions WHERE state IN ${ACTIVE} AND id != ? AND (id = ? OR races = ?)`).all(a.id, root, root) as AcqRow[];
       for (const r of rivals) await abandon(ctx, r, "cancelled", "Lost the race");
@@ -479,8 +479,9 @@ export function registerAcquireJobs(ctx: Ctx) {
 }
 
 async function retryOrFail(ctx: Ctx, a: AcqRow) {
-  if (a.races) return; // a failed runner-up just drops out
+  if (a.races && a.tier === "instant") return; // a failed runner-up just drops out
   if (a.tier === "target") {
+    if (activeTarget(ctx, a.tmdb_id)) return; // the other one in the race goes on
     // The failed row keeps this release out; plan the next one now, and keep looking in case there's none.
     ctx.jobs.enqueue("acquire.plan-target", { tmdbId: a.tmdb_id }, { dedupeKey: `plan-target:${a.tmdb_id}` });
     startUpgradeSearch(ctx, a.tmdb_id);
@@ -499,19 +500,39 @@ async function retryOrFail(ctx: Ctx, a: AcqRow) {
   publish(ctx, a.tmdb_id);
 }
 
-function maybeRace(ctx: Ctx, a: AcqRow, percent: number) {
+/** A slow transfer gets company: the next fast copy, or the upgrade's backup. First to finish wins. */
+function maybeRace(ctx: Ctx, a: AcqRow, percent: number, etaS: number | null) {
   if (a.races || percent >= 50 || ctx.clock.now() - a.created_at < ctx.cfg.raceAfterMs) return;
   const already = ctx.db.prepare("SELECT 1 FROM acquisitions WHERE races = ?").get(a.id);
   if (already) return;
+  if (a.tier === "target" && etaS !== null && etaS <= UPGRADE_SOON_S) return;
   void (async () => {
-    const r = await ranking(ctx, a.tmdb_id);
-    const excluded = excludedReleases(ctx, a.tmdb_id);
-    const runnerUp = r.instant.find((s) => s.release.id !== a.release_id && !excluded.has(s.release.id));
-    if (!runnerUp) return;
-    const id = create(ctx, a.tmdb_id, "instant", "queued", { release_id: runnerUp.release.id, races: a.id });
+    const runnerUp = a.tier === "target" ? await upgradeBackup(ctx, a) : await instantRunnerUp(ctx, a);
+    if (!runnerUp || acq(ctx, a.id)?.state !== "transferring" || ctx.db.prepare("SELECT 1 FROM acquisitions WHERE races = ?").get(a.id)) return;
+    const id = create(ctx, a.tmdb_id, a.tier, "queued", { release_id: runnerUp.release.id, races: a.id });
     log.info("racing runner-up", { acqId: a.id, runnerUp: runnerUp.release.id });
     ctx.jobs.enqueue("acquire.start", { acqId: id });
   })().catch((err) => log.warn("race setup failed", { err }));
+}
+
+async function instantRunnerUp(ctx: Ctx, a: AcqRow): Promise<Scored | undefined> {
+  const r = await ranking(ctx, a.tmdb_id);
+  const excluded = excludedReleases(ctx, a.tmdb_id);
+  return r.instant.find((s) => s.release.id !== a.release_id && !excluded.has(s.release.id));
+}
+
+/** What to race a slow upgrade with, if anything: only when it was a gamble on few seeders (D63). */
+async function upgradeBackup(ctx: Ctx, a: AcqRow): Promise<Scored | null> {
+  const rel = a.release_id ? releaseById(ctx, a.tmdb_id, a.release_id) : null;
+  if (!rel) return null;
+  const beat = copyToBeat(ctx, a.tmdb_id).pick;
+  const others = await upgradeCandidates(ctx, a.tmdb_id, beat);
+  const mine = (await ranking(ctx, a.tmdb_id)).target.find((s) => s.release.id === rel.id);
+  if (!mine) return others[0] ?? null;
+  const all = [...others, mine].sort((x, y) => y.score - x.score);
+  const plan = planUpgradeRace(all, beat?.facts.dynamicRange);
+  if (!plan) return null;
+  return plan.first === mine ? plan.backup : plan.first;
 }
 
 /** Mark every lower-quality copy of the title as superseded by `vid`. */

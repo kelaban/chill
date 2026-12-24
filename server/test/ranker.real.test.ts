@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isUpscaled, languageOk, matchesTitle, needsUpgrade, pickUpgrade, rank } from "../src/domain/ranker.js";
+import { isUpscaled, languageOk, matchesTitle, needsUpgrade, pickUpgrade, planUpgradeRace, rank } from "../src/domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../src/domain/release.js";
 
 // Real chill.institute search results for 20 films, recorded 2026-11-16 with
@@ -56,8 +56,8 @@ describe("ranker on real chill.institute results", () => {
         expect(i.release.sizeBytes).toBeLessThanOrEqual(15e9);
         expect(i.release.seeders).toBeGreaterThanOrEqual(20);
       });
-      it("keeps the upgrade inside the 25 GB cap", () => {
-        for (const t of r.target.slice(0, 3)) expect(t.release.sizeBytes).toBeLessThanOrEqual(25e9);
+      it("keeps the upgrade inside the 35 GB cap", () => {
+        for (const t of r.target.slice(0, 3)) expect(t.release.sizeBytes).toBeLessThanOrEqual(35e9);
       });
     });
   }
@@ -68,9 +68,10 @@ describe("ranker on real chill.institute results", () => {
         const r = rank({ title: fx.title, year: fx.year, imdbId: fx.imdbId, originalLanguage: ORIGINAL_LANGUAGE[fx.slug] ?? "en", runtimeMin: RUNTIME[fx.slug] }, fx.results);
         const i = r.instant[0];
         // Mirrors acquirer.planTarget: an upgrade only when it's actually better.
-        const up = i ? pickUpgrade(i, r.target, undefined, undefined, RUNTIME[fx.slug]) : null;
+        const plan = i ? planUpgradeRace(r.target.filter((t) => needsUpgrade(i, t, undefined, undefined, RUNTIME[fx.slug])), i.facts.dynamicRange) : null;
+        const up = plan?.first ?? null;
         const seamless = !up || !i ? null : up.facts.dynamicRange === i.facts.dynamicRange;
-        return [fx.query, { instant: i ? `${releaseLabel(i.release)} · ${i.release.seeders} seeders` : null, upgrade: up ? releaseLabel(up.release) : null, seamless }];
+        return [fx.query, { instant: i ? `${releaseLabel(i.release)} · ${i.release.seeders} seeders` : null, upgrade: up ? releaseLabel(up.release) : null, ...(plan?.backup ? { backup: releaseLabel(plan.backup.release) } : {}), seamless }];
       }),
     );
     expect(picks).toMatchSnapshot();
@@ -138,4 +139,24 @@ describe("language tags as chill.institute reports them", () => {
     expect(languageOk("kor", ["ko"])).toBe(true);
     expect(languageOk("jpn eng", ["ja"])).toBe(true);
   });
+});
+
+describe("the upgrade race plan (D63)", () => {
+  const s = (id: string, score: number, seeders: number, gb: number, dynamicRange: "SDR" | "HDR10" | "DV" = "DV") =>
+    ({ release: { id, seeders, sizeBytes: gb * 1e9 }, facts: { dynamicRange }, score: score + Math.log2(1 + seeders) }) as unknown as Parameters<typeof planUpgradeRace>[0][number];
+  const plan = (targets: ReturnType<typeof s>[], watching: "SDR" | "HDR10" | "DV" | null = null) => {
+    const p = planUpgradeRace([...targets].sort((a, b) => b.score - a.score), watching);
+    return p && [p.first.release.id, p.backup?.release.id ?? null];
+  };
+  it("asks for the best copy first, with the well-seeded one as backup", () => expect(plan([s("safe", 18, 214, 20.6), s("atmos", 19, 83, 20.2)])).toEqual(["atmos", "safe"]));
+  it("runs a well-seeded best copy alone", () => expect(plan([s("best", 19, 214, 20), s("other", 18, 40, 18)])).toEqual(["best", null]));
+  it("backs up a poorly seeded best copy, never with the same file", () => expect(plan([s("best", 19, 12, 20), s("again", 19, 8, 20.1), s("other", 15, 10, 16)])).toEqual(["best", "other"]));
+  it("doesn't gamble on a much smaller file", () => expect(plan([s("safe", 18, 100, 16), s("small", 19, 30, 9)])).toEqual(["safe", null]));
+  it("doesn't trade away a seamless switch", () => {
+    const t = [s("safe", 17, 200, 18, "HDR10"), s("dv", 18, 30, 20, "DV")];
+    expect(plan(t, "HDR10")).toEqual(["safe", null]);
+    expect(plan(t, "SDR")).toEqual(["dv", "safe"]);
+  });
+  it("takes the better-seeded listing of one file", () => expect(plan([s("safe", 18, 214, 20.6), s("a", 18.9, 83, 20.2), s("b", 19, 44, 20.2)])).toEqual(["a", "safe"]));
+  it("has nothing to plan without targets", () => expect(plan([])).toBeNull());
 });

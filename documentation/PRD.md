@@ -67,7 +67,7 @@ has their own Continue Watching and My List. No public sign-up, ever.
     one exists, the same dynamic range as the target so the later switch is invisible). Streamed straight from
     put.io; never needs local disk.
   - **Target** — the household's preferred quality (default: 2160p HDR WEB-DL
-    ≤ 25 GB, else 1080p x265 BluRay ≤ 12 GB). Downloaded to put.io, mirrored to the
+    ≤ 35 GB, else 1080p x265 BluRay ≤ 12 GB). Downloaded to put.io, mirrored to the
     home server, played locally.
   - If the instant pick already meets Target, there is only one acquisition.
 - **Upgrades are seamless and automatic.** When a better copy is ready, the

@@ -118,6 +118,7 @@ file path — only `last_variant_id` as a hint.
 5. Client shows the preparing screen fed by `GET /api/events` (SSE).
 6. **Race:** if the instant transfer is < 50% after 90 s, start the runner-up;
    first to finish wins, the loser is cancelled and deleted.
+   The 4K upgrade races too: best copy first, the well-seeded one as backup (D63).
 7. Transfer done → `putio.files` → create `variant(location=putio)` → resolve a
    stream URL (HLS if the original won't direct-play) → client plays and seeks to
    `watch_state.position_s`.
