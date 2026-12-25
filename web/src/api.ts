@@ -1,5 +1,5 @@
 import type {
-  Availability, EpisodeItem, HomeResponse, PlayStatus, Profile, Row, ShowDetail, StorageReport, TitleDetail, PersonDetail, PersonSummary, TitleSummary, TrickplayManifest, UpgradeReady,
+  Availability, EpisodeItem, HomeResponse, PlayStatus, Profile, QueueItem, Row, ShowDetail, StorageReport, TitleDetail, PersonDetail, PersonSummary, TitleSummary, TrickplayManifest, UpgradeReady,
 } from "@chill/shared";
 
 export function profileId(): number {
@@ -72,6 +72,9 @@ export const api = {
   person: (id: number) => req<PersonDetail>("GET", `/api/people/${id}`),
   searchShows: (q: string) => req<TitleSummary[]>("GET", `/api/shows/search?q=${encodeURIComponent(q)}`),
   next: (id: number) => req<{ tmdbId: number; season: number; episode: number; name: string } | null>("GET", `/api/titles/${id}/next`),
+  queue: () => req<QueueItem[]>("GET", "/api/queue"),
+  enqueue: (id: number) => req<QueueItem[]>("POST", `/api/queue/${id}`),
+  dequeue: (id: number) => req<QueueItem[]>("DELETE", `/api/queue/${id}`),
   prefetch: (id: number) => req<PlayStatus>("POST", `/api/titles/${id}/prefetch`),
   pin: (variantId: string, pinned: boolean) => req("POST", `/api/variants/${variantId}/pin`, { pinned }),
   evict: (variantId: string) => req("POST", `/api/variants/${variantId}/evict`),

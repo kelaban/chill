@@ -54,8 +54,9 @@ has their own Continue Watching and My List. No public sign-up, ever.
    no rebuffer. I just notice it looks better.
 5. **Resume anything.** I stopped a movie three weeks ago and its files have since
    been evicted. I press Resume; chill re-acquires it and seeks to where I left off.
-6. **My List = pre-fetched.** Adding a movie to My List downloads it in the
-   background when there is room, so it starts instantly on movie night.
+6. **Save now, download when I choose.** My List is a bookmark. Queue downloads movies
+   in the order I added them and keeps the next few ready, so they start instantly on movie
+   night; the Downloads page shows the queue.
 7. **See what's using space.** A Downloads/Storage screen shows both tiers as bars,
    what's in flight, and lets me pin or delete things.
 
@@ -83,7 +84,7 @@ has their own Continue Watching and My List. No public sign-up, ever.
   pinned), so the home server holds roughly one film at a time. Watching an
   evicted title again re-acquires it, and resume still works.
 - **Budgets with watermarks** (a backstop for local copies that land between Plays, such as
-  My List prefetches, and the main rule for put.io). Each tier has a 100 GB budget; eviction starts at
+  the queue, and the main rule for put.io). Each tier has a 100 GB budget; eviction starts at
   90% and stops at 75%. Order: superseded copies → put.io copies already mirrored →
   watched titles (after 3 days) → stale prefetches → stale in-progress → LRU.
   Never evicted: what's playing, pinned items, in-flight dependencies.

@@ -147,8 +147,8 @@ Never run demo mode against `./data`: fake titles and variants would land in the
 - The host has a single ~228 GB root disk, shared with Home Assistant, Frigate
   recordings, Plex metadata, etc. About 99 GB was free at first deploy.
 - The home library is a **cache of what's on now** (DECISIONS D33): pressing Play clears
-  every other title's home copy. Normally that's one film, plus My List prefetches that
-  landed since the last Play.
+  every other title's home copy. Normally that's one film, plus up to
+  three queued films (`QUEUE_READY`, D66), which stay until they're played.
 - `LOCAL_BUDGET_GB=100` is the backstop on top of that. If the disk runs
   low, lower it in `.env` and `docker compose up -d`. Admission control evicts down to
   the new budget. Check with `df -h /` and `du -sh ~/apps/chill/data`.

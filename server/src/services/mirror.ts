@@ -20,7 +20,7 @@ export function registerMirrorJobs(ctx: Ctx) {
     const already = ctx.db.prepare("SELECT 1 FROM variants WHERE location = 'local' AND tmdb_id = ? AND release_id IS ?").get(v.tmdb_id, v.release_id);
     if (already) return;
 
-    const room = await admitAndMakeRoom(ctx, "local", v.size_bytes);
+    const room = await admitAndMakeRoom(ctx, "local", v.size_bytes, v.tmdb_id);
     if (!room.ok) {
       job.progress({ title: t?.title ?? null, detail: room.reason, percent: 0 });
       publishStorage(ctx);

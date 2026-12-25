@@ -19,6 +19,8 @@ export interface VariantFacts {
   mirroredLocally: boolean;
   /** Watch state for the title (any profile), or null if never started. */
   watch: { watched: boolean; updatedAt: Date } | null;
+  /** In the download queue: kept ready for later. */
+  queued?: boolean;
 }
 
 export interface Budget {
@@ -31,6 +33,8 @@ export interface EvictionConfig {
   watchedGraceDays: number;
   prefetchStaleDays: number;
   inProgressStaleDays: number;
+  /** May queued films go, as a last resort? Only for one that's being played; never for the queue itself. */
+  takeQueued?: boolean;
 }
 
 export const DEFAULT_EVICTION: EvictionConfig = { watchedGraceDays: 3, prefetchStaleDays: 14, inProgressStaleDays: 30 };
@@ -50,12 +54,14 @@ const DAY = 86_400_000;
 /**
  * Eviction class, lower goes first. null = never evict.
  *  1 superseded · 2 put.io copy already mirrored home · 3 watched past grace ·
- *  4 stale never-started prefetch · 5 stale in-progress · 6 everything else (LRU)
+ *  4 stale never-started prefetch · 5 stale in-progress · 6 everything else (LRU) ·
+ *  7 queued, last in first (only with `takeQueued`)
  */
 export function evictionClass(v: VariantFacts, now: Date, cfg: EvictionConfig = DEFAULT_EVICTION): number | null {
   if (v.playing || v.pinned || v.protected) return null;
   if (v.superseded) return 1;
   if (v.tier === "putio" && v.mirroredLocally) return 2;
+  if (v.queued) return cfg.takeQueued ? 7 : null;
   const last = lastActivity(v).getTime();
   const age = now.getTime() - last;
   if (v.watch?.watched && age > cfg.watchedGraceDays * DAY) return 3;
@@ -93,7 +99,7 @@ export function planEviction(
   const candidates = variants
     .map((v) => ({ v, cls: evictionClass(v, now, cfg) }))
     .filter((x): x is { v: VariantFacts; cls: number } => x.cls !== null)
-    .sort((a, b) => a.cls - b.cls || lastActivity(a.v).getTime() - lastActivity(b.v).getTime() || a.v.id.localeCompare(b.v.id));
+    .sort((a, b) => a.cls - b.cls || (a.cls === 7 ? -1 : 1) * (lastActivity(a.v).getTime() - lastActivity(b.v).getTime()) || a.v.id.localeCompare(b.v.id));
 
   const evict: string[] = [];
   let used = usedBytes;

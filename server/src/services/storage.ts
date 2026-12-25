@@ -94,6 +94,7 @@ function facts(ctx: Ctx, tier: Tier): VariantFacts[] {
   const upgradeSources = new Set(
     ctx.db.prepare("SELECT json_extract(payload_json, '$.fromVariantId') FROM jobs WHERE type = 'upgrade.prepare' AND state IN ('queued','running')").pluck().all() as string[],
   );
+  const queued = new Set(ctx.db.prepare("SELECT tmdb_id FROM download_queue").pluck().all() as number[]);
   const localTitles = new Set(ctx.db.prepare("SELECT DISTINCT tmdb_id FROM variants WHERE location = 'local' AND ready = 1").pluck().all() as number[]);
   return rows.map((v) => {
     const w = ctx.db
@@ -110,6 +111,7 @@ function facts(ctx: Ctx, tier: Tier): VariantFacts[] {
       playing: isPlaying(ctx, v),
       protected: mirrorSources.has(v.id) || upgradeSources.has(v.id),
       superseded: !!v.superseded_by,
+      queued: queued.has(v.tmdb_id),
       mirroredLocally: v.location === "putio" && localTitles.has(v.tmdb_id),
       watch: w.updated_at ? { watched: !!w.watched, updatedAt: new Date(w.updated_at) } : null,
     };
@@ -169,10 +171,12 @@ export async function evictVariant(ctx: Ctx, id: string, reason: string): Promis
   log.info("evicted", { variant: id, tier: v.location, bytes: v.size_bytes, reason });
 }
 
-/** Admission control: may `sizeBytes` land on `tier`? Applies the evictions it needs. */
-export async function admitAndMakeRoom(ctx: Ctx, tier: Tier, sizeBytes: number): Promise<Admission> {
+/** Admission control: may `sizeBytes` land on `tier`, for this title? Applies the evictions it needs. */
+export async function admitAndMakeRoom(ctx: Ctx, tier: Tier, sizeBytes: number, tmdbId: number): Promise<Admission> {
+  // A queued film waits for room rather than push out one ahead of it.
+  const takeQueued = !ctx.db.prepare("SELECT 1 FROM download_queue WHERE tmdb_id = ?").get(tmdbId);
   const b = budget(ctx, tier);
-  const a = admit(sizeBytes, facts(ctx, tier), usedBytes(ctx, tier), b, new Date(ctx.clock.now()), DEFAULT_EVICTION);
+  const a = admit(sizeBytes, facts(ctx, tier), usedBytes(ctx, tier), b, new Date(ctx.clock.now()), { ...DEFAULT_EVICTION, takeQueued });
   if (!a.ok) return a;
   if (tier === "putio") {
     // The account itself must also have room (it may hold things chill doesn't own).
@@ -252,11 +256,14 @@ export function report(ctx: Ctx): StorageReport {
   const jobs = ctx.db
     .prepare("SELECT id, type, state, payload_json, progress_json, last_error FROM jobs WHERE state IN ('queued','running') AND type IN ('acquire.poll','acquire.start','mirror.download','upgrade.prepare') ORDER BY id")
     .all() as { id: number; type: string; state: string; payload_json: string; progress_json: string | null; last_error: string | null }[];
-  const jobDtos: JobDto[] = jobs.map((j) => {
+  // The queue (GET /api/queue) lists its own fast copies.
+  const inQueue = new Set(ctx.db.prepare("SELECT id FROM acquisitions WHERE tier = 'instant' AND tmdb_id IN (SELECT tmdb_id FROM download_queue)").pluck().all() as number[]);
+  const background = jobs.filter((j) => !inQueue.has((JSON.parse(j.payload_json) as { acqId?: number }).acqId ?? -1));
+  const jobDtos: JobDto[] = background.map((j) => {
     const p = j.progress_json ? (JSON.parse(j.progress_json) as { title?: string; detail?: string; percent?: number }) : {};
     return { id: j.id, type: j.type, state: j.state, title: p.title ?? null, detail: p.detail ?? j.last_error, percent: p.percent ?? null };
   });
-  const waiting = ctx.db.prepare("SELECT message FROM acquisitions WHERE state = 'queued' AND message IS NOT NULL").pluck().all() as string[];
+  const waiting = ctx.db.prepare("SELECT message FROM acquisitions WHERE (tier = 'target' OR tmdb_id NOT IN (SELECT tmdb_id FROM download_queue)) AND state = 'queued' AND message IS NOT NULL").pluck().all() as string[];
   return { tiers, jobs: jobDtos, waiting };
 }
 

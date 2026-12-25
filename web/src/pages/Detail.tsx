@@ -5,6 +5,7 @@ import { api, fmtTime, img } from "../api";
 import { FocusGroup } from "../components/Focusable";
 import { Button, Page, PlayIcon, Row, Spinner, useInitialFocus } from "../components/ui";
 import { useMyList } from "../myList";
+import { queueText, useQueue } from "../queue";
 import { useServerEvents } from "../events";
 
 function availabilityText(a: Availability): { text: string; tone: string } {
@@ -26,6 +27,7 @@ export function Detail() {
   const id = Number(useParams().id);
   const nav = useNavigate();
   const list = useMyList();
+  const queue = useQueue();
   const { data: t } = useQuery({ queryKey: ["title", id], queryFn: () => api.title(id) });
   // The release search may still be running: poll availability briefly.
   const avail = useQuery({
@@ -56,6 +58,7 @@ export function Detail() {
   const services = t.watchOn ? t.watchOn.services : tagServices;
   const stores = t.watchOn?.stores ?? [];
   const resumable = t.watch && !t.watch.watched && t.watch.positionS > 30;
+  const queued = queue.of(id);
   const inList = list.has(id) ?? t.inMyList;
 
   return (
@@ -106,6 +109,10 @@ export function Detail() {
             )}
             <Button testId="detail-list" onEnter={() => list.set(id, !inList)}>
               {inList ? "✓ My List" : "+ My List"}
+            </Button>
+            {/* Once it's in, the queue (Downloads) is where to take it out. */}
+            <Button testId="detail-queue" onEnter={() => (queued && queued.phase !== "failed" ? nav("/downloads") : queue.add(t))}>
+              {!queued ? "+ Queue" : queued.phase === "failed" ? "Queue again" : `✓ ${queueText(queued)}`}
             </Button>
           </FocusGroup>
         </div>

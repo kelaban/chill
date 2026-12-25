@@ -417,6 +417,27 @@ try {
     await m.tap("[data-testid=nav-my-list]");
     await m.waitForSelector(`[data-testid=card-${id}]`);
     check(true, "the film is on My List");
+    check(!(await (await fetch(`${base}/api/queue`)).json()).length, "saving it didn't download anything");
+    // Save two more, queue them from the list, and take them out again.
+    const [first, second] = [680, 238];
+    for (const x of [second, first]) await fetch(`${base}/api/my-list/${x}?profile=1`, { method: "POST" });
+    await m.reload();
+    await m.tap(`[data-testid=queue-add-${first}]`);
+    await m.tap(`[data-testid=queue-add-${second}]`);
+    await m.waitForFunction((i) => /in the queue/i.test(document.querySelector(`[data-testid=queue-add-${i}]`)?.getAttribute("aria-label") ?? "") , second);
+    check(new URL(m.url()).pathname === "/my-list", "↓ on a saved film queues it");
+    await m.tap("[data-testid=nav-downloads]");
+    await m.waitForSelector(`[data-testid=queue-${second}]`);
+    const order = await m.$$eval("[data-testid^=queue-][data-row]", (els) => els.map((e) => [e.dataset.testid, e.textContent]));
+    check(order[0][0] === `queue-${first}` && order[1][0] === `queue-${second}` && order[1][1].includes("#1"), `Downloads lists them in order, the second waiting its turn (${order.map((o) => o[1]).join(" | ")})`);
+    await m.screenshot({ path: path.join(out, "phone-queue.png") });
+    for (const x of [second, first]) {
+      await m.tap(`[data-testid=queue-act-${x}]`);
+      await m.waitForSelector(`[data-testid=queue-${x}]`, { state: "detached" });
+    }
+    check(!(await (await fetch(`${base}/api/queue`)).json()).length && (await list()).includes(first), "Remove takes a film out, and it stays on My List");
+    await m.tap("[data-testid=nav-my-list]");
+    await m.waitForSelector(`[data-testid=card-${id}]`);
     const removed = m.waitForResponse((r) => r.request().method() === "DELETE" && r.ok());
     await m.tap(`[data-testid=${saveId}]`);
     await removed;

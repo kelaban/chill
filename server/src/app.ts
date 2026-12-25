@@ -7,6 +7,7 @@ import { streamSSE } from "hono/streaming";
 import type { Ctx } from "./context.js";
 import { isWatched } from "./domain/playback.js";
 import { log } from "./log.js";
+import { addToQueue, queueItems, removeFromQueue } from "./services/queue.js";
 import { cancel, play, playStatus } from "./services/acquirer.js";
 import * as catalog from "./services/catalog.js";
 import { contentTypeFor, mediaInput } from "./services/media.js";
@@ -144,7 +145,17 @@ export function createApp(ctx: Ctx) {
     const id = Number(c.req.param("id"));
     return c.json(isEpisode(id) ? await nextEpisode(ctx, id) : null);
   });
-  /** Start fetching without clearing the home cache (next episode, My List). */
+  // ---- download queue (first in, first out; the household shares one)
+  app.get("/api/queue", (c) => c.json(queueItems(ctx)));
+  app.post("/api/queue/:id", async (c) => {
+    await addToQueue(ctx, Number(c.req.param("id")));
+    return c.json(queueItems(ctx));
+  });
+  app.delete("/api/queue/:id", async (c) => {
+    await removeFromQueue(ctx, Number(c.req.param("id")));
+    return c.json(queueItems(ctx));
+  });
+  /** Fetch at once, without clearing the home cache (the next episode). */
   app.post("/api/titles/:id/prefetch", async (c) => c.json(await play(ctx, Number(c.req.param("id")), profileOf(c), { prefetch: true })));
 
   // ---- play
@@ -278,13 +289,12 @@ export function createApp(ctx: Ctx) {
     return c.json({ ok: true, watched });
   });
 
-  // ---- my list (adding prefetches, so it starts instantly on movie night)
+  // ---- my list (a bookmark: downloading is its own step, POST /api/queue/:id)
   app.get("/api/my-list", (c) => c.json(ctx.db.prepare("SELECT tmdb_id FROM my_list WHERE profile_id = ? ORDER BY added_at DESC").pluck().all(profileOf(c))));
   app.post("/api/my-list/:id", async (c) => {
     const id = Number(c.req.param("id"));
     await catalog.ensureTitle(ctx, id);
     ctx.db.prepare("INSERT OR IGNORE INTO my_list (profile_id, tmdb_id, added_at) VALUES (?, ?, ?)").run(profileOf(c), id, ctx.clock.now());
-    await play(ctx, id, profileOf(c), { prefetch: true }).catch((err) => log.warn("prefetch failed", { err }));
     return c.json({ ok: true });
   });
   app.delete("/api/my-list/:id", (c) => {
@@ -301,6 +311,8 @@ export function createApp(ctx: Ctx) {
     return c.json({ ok: true });
   });
   app.post("/api/variants/:id/evict", async (c) => {
+    const v = variant(ctx, c.req.param("id"));
+    if (v) await removeFromQueue(ctx, v.tmdb_id); // or the queue would fetch it again
     await evictVariant(ctx, c.req.param("id"), "deleted by user");
     publishStorage(ctx);
     return c.json({ ok: true });

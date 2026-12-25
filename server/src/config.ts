@@ -20,6 +20,8 @@ const Env = z.object({
   PUTIO_FOLDER: z.string().default("chill"),
   PUTIO_BUDGET_GB: z.coerce.number().positive().default(100),
   LOCAL_BUDGET_GB: z.coerce.number().positive().default(100),
+  /** How many queued films to keep ready; the rest wait until one is played. */
+  QUEUE_READY: z.coerce.number().int().min(1).default(3),
   RACE_AFTER_S: z.coerce.number().positive().default(90),
   /** Phase 0 measures this on the TV; until then assume the best case. */
   TV_TWO_DECODERS: bool.default("1"),
@@ -71,6 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       putio: { budgetBytes: e.PUTIO_BUDGET_GB * 1e9, highWatermark: 0.9, lowWatermark: 0.75 },
       local: { budgetBytes: e.LOCAL_BUDGET_GB * 1e9, highWatermark: 0.9, lowWatermark: 0.75 },
     },
+    queueReady: e.QUEUE_READY,
     raceAfterMs: e.RACE_AFTER_S * 1000,
     tv: { twoDecoders: e.TV_TWO_DECODERS, swapLatencyMs: e.TV_SWAP_LATENCY_MS },
     mirrorConnections: e.MIRROR_CONNECTIONS,

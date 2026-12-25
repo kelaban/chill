@@ -205,6 +205,7 @@ export type HandoffMode = "seamless" | "black-segment" | "natural-break";
 
 export type ServerEvent =
   | { type: "play"; status: PlayStatus }
+  | { type: "queue"; items: QueueItem[] }
   | { type: "upgrade"; upgrade: UpgradeReady }
   | { type: "storage"; report: StorageReport }
   /** Subtitles were found for a copy (put.io can take a while to find them). */
@@ -246,6 +247,17 @@ export interface JobDto {
   percent: number | null;
 }
 
+/** A film in the download queue, in order. */
+export interface QueueItem {
+  tmdbId: TmdbId;
+  title: string;
+  phase: AcquisitionPhase | "waiting";
+  /** Its place among those still waiting (1 = next). */
+  position: number | null;
+  /** 0–100 while transferring. */
+  percent: number | null;
+  message: string | null;
+}
 export interface StorageReport {
   tiers: TierReport[];
   jobs: JobDto[];

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, fmtBytes } from "../api";
 import { FocusGroup, Focusable } from "../components/Focusable";
 import { Page, useInitialFocus } from "../components/ui";
+import { queueText, useQueue } from "../queue";
 import { useServerEvents } from "../events";
 
 const TIER_NAME = { putio: "put.io (staging)", local: "Home server (library)" } as const;
@@ -27,6 +28,7 @@ function Bar({ t }: { t: TierReport }) {
 
 export function Downloads() {
   const qc = useQueryClient();
+  const queue = useQueue();
   const { data } = useQuery({ queryKey: ["storage"], queryFn: api.storage, refetchInterval: 5000 });
   useServerEvents((e) => {
     if (e.type === "storage") qc.setQueryData<StorageReport>(["storage"], e.report);
@@ -44,8 +46,41 @@ export function Downloads() {
             <Bar key={t.tier} t={t} />
           ))}
           <p className="mt-4 text-sm lg:text-lg text-white/50">put.io is a staging area: once a copy is safely home, it's deleted there. Cleanup starts at the line and stops at {Math.round((data.tiers[0]?.lowWatermark ?? 0.75) * 100)}%.</p>
-          <h2 className="mb-3 mt-6 text-lg lg:mb-4 lg:mt-10 lg:text-2xl font-bold">In progress</h2>
-          {data.jobs.length === 0 && data.waiting.length === 0 && <div className="text-base text-white/50 lg:text-xl">Nothing downloading.</div>}
+          <h2 className="mb-3 mt-6 text-lg lg:mb-4 lg:mt-10 lg:text-2xl font-bold">Queue</h2>
+          {queue.items.length === 0 && <div className="text-base text-white/50 lg:text-xl">Nothing queued. Press + Queue on a film and it downloads when its turn comes.</div>}
+          <FocusGroup focusKey="queue" className="flex flex-col gap-3">
+            {queue.items.map((q) => (
+              <div key={q.tmdbId} data-row={`q-${q.tmdbId}`} data-testid={`queue-${q.tmdbId}`} className="flex items-center gap-3 rounded-lg bg-white/5 p-3 lg:gap-4 lg:p-4">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-base font-semibold lg:text-xl">{q.title}</div>
+                  <div className={`text-sm lg:text-lg ${q.phase === "failed" ? "text-yellow-300" : "text-white/60"}`}>
+                    {queueText(q)}
+                    {q.message && ` · ${q.message}`}
+                  </div>
+                  {q.phase === "transferring" && q.percent !== null && (
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+                      <div className="h-full bg-white transition-all" style={{ width: `${q.percent}%` }} />
+                    </div>
+                  )}
+                </div>
+                {q.phase === "failed" && (
+                  <Focusable testId={`queue-retry-${q.tmdbId}`} onEnter={() => queue.add(q)} className="shrink-0 rounded px-4 py-2 text-sm ring-2 ring-white/30 lg:text-lg" focusedClassName="!ring-white bg-white text-black">
+                    Try again
+                  </Focusable>
+                )}
+                <Focusable
+                  focusKey={`queue-act-${q.tmdbId}`}
+                  testId={`queue-act-${q.tmdbId}`}
+                  onEnter={() => queue.remove(q.tmdbId)}
+                  className="shrink-0 rounded px-4 py-2 text-sm ring-2 ring-white/30 lg:text-lg"
+                  focusedClassName="!ring-white bg-white text-black"
+                >
+                  Remove
+                </Focusable>
+              </div>
+            ))}
+          </FocusGroup>
+          {(data.jobs.length > 0 || data.waiting.length > 0) && <h2 className="mb-3 mt-6 text-lg font-bold lg:mb-4 lg:mt-10 lg:text-2xl">In the background</h2>}
           {data.waiting.map((w, i) => (
             <div key={i} className="mb-2 text-base lg:text-xl text-yellow-300">
               {w}

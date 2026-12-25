@@ -15,6 +15,7 @@ import { ensureSamples, type Samples } from "./fakes/samples.js";
 import { fakeServices } from "./fakes/services.js";
 import { Jobs, systemClock, type Clock } from "./jobs.js";
 import { registerAcquireJobs } from "./services/acquirer.js";
+import { registerQueueJobs } from "./services/queue.js";
 import { registerMirrorJobs } from "./services/mirror.js";
 import { registerReleaseJobs } from "./services/releases.js";
 import { registerStorageJobs } from "./services/storage.js";
@@ -77,6 +78,7 @@ export async function boot(cfg: Config, o: BootOptions = {}): Promise<Ctx> {
   const ctx: Ctx = { cfg, db, svc, catalog: gate, jobs: new Jobs(db, clock), bus: new EventBus(), clock, fake, selfBase };
   registerReleaseJobs(ctx);
   registerAcquireJobs(ctx);
+  registerQueueJobs(ctx);
   registerMirrorJobs(ctx);
   registerUpgradeJobs(ctx);
   registerStorageJobs(ctx);

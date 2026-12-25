@@ -205,6 +205,15 @@ episode (no 4K upgrade); the next episode is prefetched at 50% and starts after
 a 5 s "Up next" card. Copies home use Plex's TV layout
 (`TV Shows/Show (Year)/Season 01/Show (Year) - S01E02 - Name.mkv`).
 
+### Download queue
+
+`download_queue` is first in, first out, shared by the household. The `queue.next` job
+(`services/queue.ts`, decision in `domain/queue.ts`) starts one film at a time and keeps
+`QUEUE_READY` (3) ready; playing a film takes it out, which lets the next in. A failed film,
+or one that hasn't moved for 30 minutes, doesn't hold up the rest. Queued films survive
+Play's cache clearing; a queued newcomer waits for room, and only a film being played may
+push one out (last in first), after which the queue fetches it again.
+
 ### Resume after eviction
 
 Same as cold Play, but the ranker prefers the release (or edition) recorded in
@@ -213,7 +222,7 @@ maps proportionally and rewinds 15 s.
 
 ### Eviction (runs on every Play, after every acquisition, and hourly)
 
-- **On Play** (not a My List prefetch): `cacheEvictions(localVariants, tmdbId, now)`
+- **On Play** (not a prefetch, and never queued films): `cacheEvictions(localVariants, tmdbId, now)`
   clears every other title's home copy that `evictionClass` lets go (not playing, pinned
   or protected). The home library is a cache of what's on now, not a collection.
 - **Budgets:** pure function `planEviction(variants, budgets, now) → variantIds`, applied per tier.
@@ -233,7 +242,9 @@ DELETE /api/titles/:tmdbId/play      cancel an in-flight acquisition
 GET    /api/events                   SSE: acquisition progress, upgrades, storage
 GET    /api/stream/:variantId        Range-served local file, or 302 to a put.io URL
 POST   /api/progress                 { profileId, tmdbId, variantId, position, duration }
-GET|POST|DELETE /api/my-list
+GET|POST|DELETE /api/my-list          # bookmarks only
+GET /api/queue · POST|DELETE /api/queue/:id   # download queue
+POST /api/titles/:id/prefetch         # the next episode
 GET    /api/storage                  usage per tier + items
 POST   /api/variants/:id/pin | /evict
 GET    /api/profiles

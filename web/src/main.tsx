@@ -15,6 +15,7 @@ import { Home } from "./pages/Home";
 import { MyList } from "./pages/MyList";
 import { Profiles } from "./pages/Profiles";
 import { Search } from "./pages/Search";
+import { QueueSync } from "./queue";
 import { Watch } from "./pages/Watch";
 import { Person } from "./pages/Person";
 import { Show } from "./pages/Show";
@@ -106,6 +107,7 @@ function Shell() {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>
+      <QueueSync />
       <BrowserRouter>
         <Shell />
       </BrowserRouter>

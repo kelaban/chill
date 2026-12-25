@@ -278,12 +278,18 @@ describe("the home library is a cache of what's on now", () => {
   type LocalRow = { id: string; tmdb_id: number; local_path: string };
   const local = () => ctx.db.prepare("SELECT id, tmdb_id, local_path FROM variants WHERE location = 'local'").all() as LocalRow[];
 
-  it("starting a title clears other titles' home copies (but a My List prefetch doesn't)", async () => {
+  it("starting a title clears other titles' home copies (but fetching ahead doesn't)", async () => {
     await advance(60_000, 5000); // let Parasite finish copying home
     const before = local().filter((v) => v.tmdb_id !== HEAT);
     expect(before.map((v) => v.tmdb_id)).toContain(PARASITE);
 
+    // Saving is only a bookmark.
+    const fetches = () => ctx.db.prepare("SELECT COUNT(*) FROM acquisitions WHERE tmdb_id = 603 AND state IN ('searching','queued','transferring')").pluck().get();
     await api("POST", "/api/my-list/603");
+    expect(await api("GET", "/api/my-list")).toContain(603);
+    expect(fetches()).toBe(0);
+    await api("POST", "/api/titles/603/prefetch");
+    expect(fetches()).toBe(1);
     expect(local().filter((v) => v.tmdb_id !== HEAT).map((v) => v.id)).toEqual(expect.arrayContaining(before.map((v) => v.id)));
     t += 1000;
 
@@ -301,7 +307,7 @@ describe("the home library is a cache of what's on now", () => {
     const recent = home.rows.find((r) => r.id === "recent")!;
     expect(recent.title).toBe("Recent");
     const ids = recent.items.map((x) => x.tmdbId);
-    expect(ids.slice(0, 2)).toEqual([HEAT, 603]); // the latest Play, then the My List prefetch
+    expect(ids.slice(0, 2)).toEqual([HEAT, 603]); // the latest Play, then the prefetch
     expect(ids).toEqual(expect.arrayContaining([HEAT, PARASITE, 27205]));
     expect(ids.indexOf(PARASITE)).toBeLessThan(ids.indexOf(27205));
     expect(ids).not.toContain(FAKE_NO_RELEASES_ID); // that Play failed
@@ -990,5 +996,62 @@ describe("TV shows", () => {
     await advance(15_000);
     expect((await api<PlayStatus>("GET", `/api/titles/${e2!.tmdbId}/play`)).phase).toBe("ready");
     expect(ctx.db.prepare("SELECT COUNT(*) FROM variants WHERE tmdb_id = ? AND location = 'local'").pluck().get(e1!.tmdbId)).toBe(1);
+  });
+});
+
+describe("the download queue (D66)", () => {
+  type Q = { tmdbId: number; phase: string; position: number | null; message: string | null }[];
+  const A = 680, B = 238, C = 329865, D = 155;
+  const queue = () => api<Q>("GET", "/api/queue");
+  const phases = async () => Object.fromEntries((await queue()).map((q) => [q.tmdbId, q.phase]));
+  const until = async (id: number, phase: string) => {
+    for (let i = 0; i < 60 && (await phases())[id] !== phase; i++) await advance(5000, 1000);
+    expect((await phases())[id]).toBe(phase);
+  };
+
+  it("fetches one at a time, in the order added, and a failure doesn't hold up the rest", async () => {
+    const before = ctx.db.prepare("SELECT MAX(id) FROM acquisitions").pluck().get();
+    for (const id of [A, FAKE_NO_RELEASES_ID, B, C, D]) await api("POST", `/api/queue/${id}`);
+    await api("POST", `/api/queue/${A}`); // again: keeps its place
+    expect((await queue()).map((q) => [q.tmdbId, q.position])).toEqual([[A, 1], [FAKE_NO_RELEASES_ID, 2], [B, 3], [C, 4], [D, 5]]);
+    await advance(2000);
+    expect(await phases()).toMatchObject({ [B]: "waiting", [C]: "waiting", [D]: "waiting" });
+    expect(["searching", "queued", "transferring"]).toContain((await phases())[A]);
+    await until(C, "ready");
+    const started = ctx.db.prepare(`SELECT tmdb_id FROM acquisitions WHERE tier = 'instant' AND races IS NULL AND id > ? AND tmdb_id IN (${[A, B, C]}) ORDER BY id`).pluck().all(before);
+    expect(started).toEqual([A, B, C]);
+    const failed = (await queue()).find((q) => q.tmdbId === FAKE_NO_RELEASES_ID)!;
+    expect(failed).toMatchObject({ phase: "failed", message: "No releases found" });
+  });
+
+  it("keeps three ready; playing one takes it out and lets the next in, and the others stay", async () => {
+    await advance(60_000, 5000);
+    expect(await phases()).toMatchObject({ [A]: "ready", [B]: "ready", [C]: "ready", [D]: "waiting" });
+    await api("POST", `/api/titles/${A}/play`);
+    expect((await phases())[A]).toBeUndefined();
+    expect(await phases()).toMatchObject({ [B]: "ready", [C]: "ready" }); // Play didn't clear them
+    await until(D, "ready");
+  });
+
+  it("removing one stops its download; deleting a queued copy doesn't fetch it again", async () => {
+    const E = 335984;
+    await api("DELETE", `/api/queue/${B}`);
+    await api("POST", `/api/queue/${E}`);
+    await advance(3000);
+    await api("DELETE", `/api/queue/${E}`);
+    expect((await phases())[E]).toBeUndefined();
+    expect(ctx.db.prepare("SELECT COUNT(*) FROM acquisitions WHERE tmdb_id = ? AND state IN ('searching','queued','transferring')").pluck().get(E)).toBe(0);
+    for (const id of ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ?").pluck().all(D)) await api("POST", `/api/variants/${id}/evict`);
+    expect((await phases())[D]).toBeUndefined();
+  });
+
+  it("gives up on a fetch that nothing is working on any more", async () => {
+    const F = 335984;
+    await api("POST", `/api/queue/${F}`);
+    await advance(1000);
+    ctx.db.prepare("UPDATE jobs SET state = 'failed' WHERE type LIKE 'acquire.%' AND state = 'queued'").run();
+    await advance(180_000, 10_000);
+    expect((await phases())[F]).toBe("failed");
+    await api("DELETE", `/api/queue/${F}`);
   });
 });

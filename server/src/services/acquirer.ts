@@ -144,12 +144,17 @@ export function playStatus(ctx: Ctx, tmdbId: number, profileId: number): PlaySta
 function publish(ctx: Ctx, tmdbId: number) {
   // Watch state is per profile; the event carries the status for the default
   // profile and clients re-fetch with their own profile when it's "ready".
-  ctx.bus.publish({ type: "play", status: playStatus(ctx, tmdbId, 1) });
+  const status = playStatus(ctx, tmdbId, 1);
+  ctx.bus.publish({ type: "play", status });
+  // One film done (or given up on): the queue moves on.
+  if (["ready", "failed", "idle"].includes(status.phase)) ctx.jobs.enqueue("queue.next", {}, { dedupeKey: "queue.next" });
 }
 
-/** Press Play (or prefetch for My List). Idempotent. */
+/** Press Play (or, with `prefetch`, fetch ahead: the queue, the next episode). Idempotent. */
 export async function play(ctx: Ctx, tmdbId: number, profileId: number, opts: { prefetch?: boolean } = {}): Promise<PlayStatus> {
   if (!opts.prefetch) {
+    // Its turn has come: from here on it's treated like anything else that's played.
+    if (ctx.db.prepare("DELETE FROM download_queue WHERE tmdb_id = ?").run(tmdbId).changes) ctx.jobs.enqueue("queue.next", {}, { dedupeKey: "queue.next" });
     // The home library is a cache of what's on now: make room before anything else.
     await clearLocalCache(ctx, tmdbId).catch((err) => log.warn("clearing the home cache failed", { tmdbId, err: String(err) }));
   }
@@ -340,7 +345,7 @@ export function registerAcquireJobs(ctx: Ctx) {
     if (!a || a.state !== "queued" || !a.release_id) return;
     let rel = releaseById(ctx, a.tmdb_id, a.release_id);
     if (!rel) throw new PermanentError(`release ${a.release_id} vanished`);
-    const room = await admitAndMakeRoom(ctx, "putio", rel.sizeBytes);
+    const room = await admitAndMakeRoom(ctx, "putio", rel.sizeBytes, a.tmdb_id);
     if (!room.ok) {
       update(ctx, acqId, { message: room.reason });
       publish(ctx, a.tmdb_id);

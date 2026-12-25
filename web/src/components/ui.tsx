@@ -7,6 +7,7 @@ import { api, img } from "../api";
 import { isTV } from "../keys";
 import { isTouch, useCompact } from "../device";
 import { useMyList, useNotice } from "../myList";
+import { queueText, useQueue } from "../queue";
 import { recall, remember, restoreFocus, restoreScroll } from "../memory";
 import { FocusGroup, Focusable } from "./Focusable";
 
@@ -35,7 +36,7 @@ export function Spinner({ className = "h-12 w-12" }: { className?: string }) {
   return <div className={`${className} animate-spin rounded-full border-4 border-white/20 border-t-white`} />;
 }
 
-export function Card({ t, onEnter, focusKey, wide, fill }: { t: TitleSummary; onEnter: () => void; focusKey?: string; wide?: boolean; fill?: boolean }) {
+export function Card({ t, onEnter, focusKey, wide, fill, queueable }: { /** Offer to queue it, too (My List). */ queueable?: boolean; t: TitleSummary; onEnter: () => void; focusKey?: string; wide?: boolean; fill?: boolean }) {
   return (
     <Focusable focusKey={focusKey} onEnter={onEnter} testId={`card-${t.showId && t.kind === "show" ? t.showId : t.tmdbId}`} label={t.title} className={`focus-pop relative shrink-0 overflow-hidden rounded-md bg-ink-3 ${fill ? "w-full" : wide ? "w-64 lg:w-[22rem]" : "w-28 sm:w-36 lg:w-[12rem]"}`}>
       {(focused) => (
@@ -49,6 +50,7 @@ export function Card({ t, onEnter, focusKey, wide, fill }: { t: TitleSummary; on
           </div>
           {t.ready && <div className="absolute left-2 top-2 rounded bg-ok px-1.5 py-0.5 text-[0.625rem] font-bold lg:px-2 lg:text-xs text-black">READY</div>}
           <SaveButton t={t} />
+          {queueable && !t.ready && !isTV() && <QueueButton t={t} />}
           {wide && isTouch() && (
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-3 pt-8">
               <div className="truncate text-sm font-bold">{t.title}</div>
@@ -105,6 +107,37 @@ function SaveToggle({ t }: { t: TitleSummary }) {
     >
       <span className={`flex h-8 w-8 items-center justify-center rounded-full ${saved ? "bg-white text-black" : "bg-black/70 text-white"}`}>
         <Icon d={saved ? "M5 12.5l4.5 4.5L19 7.5" : "M12 5v14M5 12h14"} className="h-5 w-5" />
+      </span>
+    </button>
+  );
+}
+
+/** Queue a saved film from its poster; then how it's getting on. The queue itself is on the Downloads page. */
+function QueueButton({ t }: { t: TitleSummary }) {
+  const nav = useNavigate();
+  const queue = useQueue();
+  const q = queue.of(t.tmdbId);
+  const inLine = q && q.phase !== "failed";
+  if (q?.phase === "ready") return null; // the READY badge says it
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      data-testid={`queue-add-${t.tmdbId}`}
+      aria-label={inLine ? `${t.title}: ${queueText(q)}` : `Add ${t.title} to the queue`}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (inLine) nav("/downloads");
+        else queue.add(t);
+      }}
+      className="absolute bottom-0 right-0 z-10 flex h-[max(44px,2.75rem)] min-w-[max(44px,2.75rem)] items-center justify-center px-1.5"
+    >
+      <span className="flex h-8 min-w-8 items-center justify-center rounded-full bg-black/70 px-1.5 text-xs font-bold text-white">
+        {!q ? <Icon d="M12 4v11M7 10.5l5 5 5-5M5 20h14" className="h-5 w-5" />
+          : q.phase === "failed" ? "Retry"
+          : q.phase === "waiting" ? `#${q.position ?? "…"}`
+          : q.phase === "transferring" && q.percent !== null ? `${Math.round(q.percent)}%`
+          : <Spinner className="h-4 w-4 !border-2" />}
       </span>
     </button>
   );
