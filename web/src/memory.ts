@@ -27,7 +27,7 @@ function load(): [string, PageMemory][] {
 function persist() {
   while (pages.size > LIMIT) pages.delete(pages.keys().next().value!);
   try {
-    sessionStorage.setItem(STORE, JSON.stringify([...pages]));
+    sessionStorage.setItem(STORE, JSON.stringify([...pages].filter(([entry]) => entry !== FIRST)));
   } catch {
     /* ignore */
   }
@@ -43,11 +43,13 @@ function pageScroller(): HTMLElement {
 /** Auto-generated focus keys (`sn:…`) change on every mount, so they can't be restored. */
 const stable = (key: string | null | undefined): key is string => !!key && !key.startsWith("sn:");
 
-/** A load with no history state (a typed URL, the TV app starting) is "default": not one place. */
-const placeless = (entry: string) => entry === "default";
+/**
+ * The page a load starts on (a typed URL, the app opening) is always "default", so it
+ * only means one place until the next load: remembered in memory, never stored.
+ */
+const FIRST = "default";
 
 export function remember(entry: string) {
-  if (placeless(entry)) return;
   const rows: Record<string, number> = {};
   document.querySelectorAll<HTMLElement>("[data-scroll-key]").forEach((el) => {
     if (el.scrollLeft > 0) rows[el.dataset.scrollKey!] = el.scrollLeft;
@@ -59,7 +61,7 @@ export function remember(entry: string) {
 }
 
 export function recall(entry: string): PageMemory | undefined {
-  return placeless(entry) ? undefined : pages.get(entry);
+  return pages.get(entry);
 }
 
 /** Put the scroll positions back. Safe to call repeatedly. */

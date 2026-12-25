@@ -85,6 +85,9 @@ alignment and the seamless switch, so most work never needs real credentials.
   scroll (DECISIONS D50); pointer users page rows with the ‹ › paddles and the wheel.
 - **Upgrades never ask.** A better copy swaps in seamlessly (aligned, on a scene
   cut). Don't add prompts or toasts for it; see `ARCHITECTURE.md` → *Seamless upgrade*.
+- **Three ways in, one app.** `lg:` (≥ 1024 px) classes are the TV/laptop layout; unprefixed
+  ones are the phone. Phone behaviour hangs off `web/src/device.ts`; never let it reach the TV.
+- **TV shows are hidden** (`CHILL_SHOWS`, DECISIONS D65). Don't surface them in new UI.
 - **LAN-only.** Nothing is exposed to the internet; there is no remote access.
 - Fail gracefully: no releases → say so on the detail page; playback fails → fall
   back to put.io HLS before showing an error.

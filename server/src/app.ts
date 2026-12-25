@@ -92,7 +92,7 @@ export function createApp(ctx: Ctx) {
 
   app.get("/api/health", (c) => {
     const { state, checkedAt } = ctx.catalog.status();
-    return c.json({ ok: true, fake: ctx.cfg.fake, catalog: ctx.catalog.source(), tmdb: { state, checkedAt: checkedAt ? new Date(checkedAt).toISOString() : null }, commit: ctx.cfg.commit });
+    return c.json({ ok: true, fake: ctx.cfg.fake, shows: ctx.cfg.shows, catalog: ctx.catalog.source(), tmdb: { state, checkedAt: checkedAt ? new Date(checkedAt).toISOString() : null }, commit: ctx.cfg.commit });
   });
 
   // ---- profiles

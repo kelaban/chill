@@ -4,6 +4,7 @@ import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { profileId } from "./api";
+import { isTouch } from "./device";
 import "./index.css";
 import { isBack, isTV } from "./keys";
 import { About } from "./pages/About";
@@ -35,6 +36,7 @@ const tv = isTV() || (() => {
   }
 })();
 if (tv) document.documentElement.classList.add("tv");
+if (isTouch()) document.documentElement.classList.add("touch");
 
 // Pointer or keys? The Magic Remote's pointer shows when it moves and hides on a key
 // press; pointer-only controls (row paddles) follow the same rule.

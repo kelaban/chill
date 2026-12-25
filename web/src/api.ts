@@ -32,6 +32,8 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export interface Health {
   ok: boolean;
   fake: boolean;
+  /** TV shows are on (CHILL_SHOWS). */
+  shows: boolean;
   catalog: "tmdb" | "cinemeta" | "fake";
   tmdb: { state: "off" | "checking" | "ok" | "rejected" | "unreachable"; checkedAt: string | null };
 }
@@ -56,6 +58,7 @@ export const api = {
   upgrade: (id: number, fromVariantId: string) => req<UpgradeReady | null>("GET", `/api/titles/${id}/upgrade?from=${encodeURIComponent(fromVariantId)}`),
   refreshUpgrade: (id: number, body: { fromVariantId: string; toVariantId: string; positionS: number }) => req("POST", `/api/titles/${id}/upgrade/refresh`, body),
   fallback: (variantId: string) => req<{ state: string; url?: string; kind?: "hls" }>("POST", `/api/variants/${variantId}/fallback`),
+  myList: () => req<number[]>("GET", "/api/my-list"),
   addToList: (id: number) => req("POST", `/api/my-list/${id}`),
   nudgeSubtitle: (id: string, nudgeS: number) => req<{ ids: string[] }>("POST", `/api/subtitles/${encodeURIComponent(id)}/nudge`, { nudgeS }),
   setSubtitle: (id: number, choice: { language: string | null; forced?: boolean; sdh?: boolean }) => req("POST", `/api/titles/${id}/subtitle`, choice),

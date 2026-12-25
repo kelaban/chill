@@ -1,5 +1,8 @@
 # Phase 6 — TV shows
 
+> **Hidden 2026-12-25** (DECISIONS D65): the owner says it doesn't work well and isn't a
+> priority. `CHILL_SHOWS=1` brings it back.
+
 > **Status 2026-11-16:** built; tests and e2e pass in demo mode. Not archived until
 > checked against the real chill.institute TV endpoints (DECISIONS D44) and on the
 > TV. Decisions on the way: one copy per episode (D42), no season packs (D43),

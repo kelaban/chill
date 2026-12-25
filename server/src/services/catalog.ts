@@ -235,12 +235,12 @@ export async function home(ctx: Ctx, profileId: number): Promise<HomeResponse> {
     if (items.length) rows.push({ id, title, items: withReady(items, ready) });
   };
 
-  // Films and episodes in progress; a show appears once (its latest episode).
+  // Films and (when shows are on) episodes in progress; a show appears once (its latest episode).
   const cont = (
     ctx.db
       .prepare(
         `SELECT w.tmdb_id, w.position_s, w.duration_s, e.show_imdb FROM watch_state w LEFT JOIN episodes e ON w.tmdb_id < 0 AND e.id = -w.tmdb_id
-         WHERE w.profile_id = ? AND w.watched = 0 AND w.position_s > 30 ORDER BY w.updated_at DESC LIMIT 40`,
+         WHERE w.profile_id = ? AND w.watched = 0 AND w.position_s > 30 ${ctx.cfg.shows ? "" : "AND w.tmdb_id > 0"} ORDER BY w.updated_at DESC LIMIT 40`,
       )
       .all(profileId) as { tmdb_id: number; position_s: number; duration_s: number; show_imdb: string | null }[]
   ).filter((c, i, all) => !c.show_imdb || all.findIndex((x) => x.show_imdb === c.show_imdb) === i).slice(0, 20);
@@ -262,7 +262,7 @@ export async function home(ctx: Ctx, profileId: number): Promise<HomeResponse> {
          SELECT tmdb_id, created_at AS at FROM acquisitions WHERE state NOT IN ('failed', 'cancelled')
          UNION ALL
          SELECT tmdb_id, updated_at AS at FROM watch_state WHERE profile_id = ?
-       ) GROUP BY tmdb_id ORDER BY at DESC LIMIT 20`,
+       ) ${ctx.cfg.shows ? "" : "WHERE tmdb_id > 0"} GROUP BY tmdb_id ORDER BY at DESC LIMIT 20`,
     )
     .all(profileId) as { tmdb_id: number }[];
   push("recent", "Recent", summariesFromTitles(ctx, recent));

@@ -10,6 +10,8 @@ const Env = z.object({
   LIBRARY_DIR: z.string().optional(),
   /** Run with fake TMDB / chill.institute / put.io and generated sample films. */
   CHILL_FAKE: bool.default("0"),
+  /** Show TV shows in the app (menu, search, Home). Off: hidden, data kept (DECISIONS D65). */
+  CHILL_SHOWS: bool.default("0"),
   TMDB_TOKEN: z.string().optional(),
   /** Country for TMDB's "where it streams" (ISO 3166-1). */
   WATCH_REGION: z.string().regex(/^[A-Z]{2}$/).default("US"),
@@ -59,6 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     libraryDir: path.resolve(e.LIBRARY_DIR ?? path.join(dataDir, "library")),
     cacheDir: path.join(dataDir, "cache"),
     fake: e.CHILL_FAKE,
+    shows: e.CHILL_SHOWS,
     tmdbToken: e.TMDB_TOKEN ?? "",
     watchRegion: e.WATCH_REGION,
     chillToken: e.CHILL_TOKEN ?? "",

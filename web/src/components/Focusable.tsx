@@ -1,5 +1,6 @@
 import { FocusContext, useFocusable, type FocusableComponentLayout, type FocusDetails } from "@noriginmedia/norigin-spatial-navigation";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
+import { isTouch } from "../device";
 
 /**
  * Keep the focused element on screen: rows scroll sideways, the page scrolls to
@@ -7,7 +8,7 @@ import { type CSSProperties, type ReactNode, useCallback } from "react";
  * slides under the pointer, the next card gets hovered, and it runs away.
  */
 export function scrollIntoViewSoft(node: HTMLElement | null | undefined) {
-  if (!node) return;
+  if (!node || isTouch()) return; // on a phone, only a finger scrolls
   node.scrollIntoView({ block: "nearest", inline: "nearest" });
   const row = node.closest("[data-row]") as HTMLElement | null;
   if (row) row.scrollIntoView({ block: "center" });
@@ -31,7 +32,8 @@ interface Props {
  * events (hover focuses, click activates), touch/click on phones.
  */
 export function Focusable({ children, onEnter, onFocus, className = "", focusedClassName = "is-focused", style, focusKey, testId, label }: Props) {
-  const { ref, focused, focusSelf } = useFocusable({
+  const touch = isTouch();
+  const { ref, focused: hasFocus, focusSelf } = useFocusable({
     focusKey,
     onEnterPress: () => onEnter?.(),
     onFocus: (layout: FocusableComponentLayout, _props: object, details: FocusDetails) => {
@@ -39,10 +41,11 @@ export function Focusable({ children, onEnter, onFocus, className = "", focusedC
       onFocus?.();
     },
   });
+  const focused = hasFocus && !touch; // a finger needs no highlight
   const click = useCallback(() => {
-    focusSelf();
+    focusSelf({ pointer: touch });
     onEnter?.();
-  }, [focusSelf, onEnter]);
+  }, [focusSelf, onEnter, touch]);
   return (
     <div
       ref={ref}
@@ -53,7 +56,7 @@ export function Focusable({ children, onEnter, onFocus, className = "", focusedC
       data-focused={focused ? "true" : undefined}
       className={`${className} ${focused ? focusedClassName : ""}`}
       style={style}
-      onMouseEnter={() => focusSelf({ pointer: true })}
+      onMouseEnter={touch ? undefined : () => focusSelf({ pointer: true })}
       onClick={click}
     >
       {typeof children === "function" ? children(focused) : children}

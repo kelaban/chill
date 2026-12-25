@@ -28,7 +28,7 @@ export function Home() {
   if (error || !data)
     return (
       <Page>
-        <div className="p-16 text-2xl text-white/70">Couldn't reach the server. {String(error ?? "")}</div>
+        <div className="p-4 text-lg lg:p-16 lg:text-2xl text-white/70">Couldn't reach the server. {String(error ?? "")}</div>
       </Page>
     );
 
@@ -36,22 +36,22 @@ export function Home() {
   return (
     <Page>
       {h && (
-        <section data-row="hero" className="relative -mt-24 mb-4 h-[34rem] overflow-hidden" data-testid="hero" data-hero-id={h.tmdbId}>
+        <section data-row="hero" className="under-nav relative mb-4 h-[70vh] max-h-[34rem] lg:h-[34rem] lg:max-h-none overflow-hidden" data-testid="hero" data-hero-id={h.tmdbId}>
           {h.backdropPath && <img src={img("w1280", h.backdropPath)} alt="" className="absolute inset-0 h-full w-full object-cover" />}
           <div className="hero-scrim absolute inset-0" />
-          <div className="relative flex h-full max-w-[52rem] flex-col justify-end px-16 pb-12">
-            <div className="mb-2 text-lg font-semibold uppercase tracking-wider text-white/60">Continue watching</div>
-            <h1 className="mb-2 text-6xl font-black leading-none drop-shadow-lg" data-testid="hero-title">
+          <div className="relative flex h-full max-w-[52rem] flex-col justify-end px-4 pb-6 lg:px-16 lg:pb-12">
+            <div className="mb-2 text-sm font-semibold uppercase lg:text-lg tracking-wider text-white/60">Continue watching</div>
+            <h1 className="mb-2 text-4xl lg:text-6xl font-black leading-none drop-shadow-lg" data-testid="hero-title">
               {h.title}
             </h1>
-            {h.subtitle && <div className="mb-2 text-2xl text-white/85">{h.subtitle}</div>}
-            <div className="mb-6 mt-3 flex items-center gap-4 text-xl text-white/80">
-              <div className="h-1.5 w-64 overflow-hidden rounded-full bg-white/25">
+            {h.subtitle && <div className="mb-2 text-lg text-white/85 lg:text-2xl">{h.subtitle}</div>}
+            <div className="mb-4 mt-2 flex items-center gap-4 text-sm lg:mb-6 lg:mt-3 lg:text-xl text-white/80">
+              <div className="h-1.5 w-40 lg:w-64 overflow-hidden rounded-full bg-white/25">
                 <div className="h-full bg-accent" style={{ width: `${Math.round((h.progress ?? 0) * 100)}%` }} />
               </div>
               <span data-testid="hero-left">{minutesLeft(h.positionS, h.durationS)}</span>
             </div>
-            <FocusGroup focusKey="hero" className="flex gap-4">
+            <FocusGroup focusKey="hero" className="flex flex-wrap gap-3 lg:gap-4">
               <Button primary focusKey="hero-play" testId="hero-play" icon={<PlayIcon />} onEnter={() => nav(`/watch/${h.tmdbId}`)}>
                 Resume
               </Button>
@@ -68,7 +68,7 @@ export function Home() {
       {data.rows.map((r) => (
         <Row key={r.id} row={r} onOpen={open} wide={r.id === "continue"} />
       ))}
-      <footer className="px-16 pt-8 text-sm text-white/40">
+      <footer className="px-4 lg:px-16 pt-8 text-sm text-white/40">
         <CatalogAttribution />
       </footer>
     </Page>

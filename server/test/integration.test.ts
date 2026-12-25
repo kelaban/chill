@@ -961,8 +961,13 @@ describe("TV shows", () => {
     const [e1, e2] = await api<Ep[]>("GET", `/api/shows/${ST}/seasons/1`);
     const v = ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ? ORDER BY location = 'local' DESC").pluck().get(e1!.tmdbId) as string;
     await api("POST", "/api/progress", { profileId: 1, tmdbId: e1!.tmdbId, variantId: v, positionS: 60, durationS: 180, event: "stop" });
-    const home = await api<{ hero: { tmdbId: number; kind?: string; subtitle?: string; positionS: number } | null }>("GET", "/api/home");
-    // The latest unfinished thing leads Home as the Resume hero.
+    type H = { hero: { tmdbId: number; kind?: string; subtitle?: string; positionS: number } | null; rows: { items: { tmdbId: number }[] }[] };
+    // Shows are hidden by default: Home has no episodes, as hero or in a row.
+    const hidden = await api<H>("GET", "/api/home");
+    expect([hidden.hero, ...hidden.rows.flatMap((r) => r.items)].filter((t) => t && t.tmdbId < 0)).toEqual([]);
+    ctx.cfg.shows = true;
+    const home = await api<H>("GET", "/api/home").finally(() => (ctx.cfg.shows = false));
+    // Switched on, the latest unfinished thing leads Home as the Resume hero.
     expect(home.hero).toMatchObject({ tmdbId: e1!.tmdbId, kind: "episode", subtitle: "S1 E1 · Chapter 11", positionS: 60 });
     expect((await api<Show>("GET", `/api/shows/${ST}`)).next).toMatchObject({ tmdbId: e1!.tmdbId, resume: true });
 

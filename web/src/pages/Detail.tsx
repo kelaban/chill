@@ -1,9 +1,10 @@
 import type { Availability } from "@chill/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, fmtTime, img } from "../api";
 import { FocusGroup } from "../components/Focusable";
 import { Button, Page, PlayIcon, Row, Spinner, useInitialFocus } from "../components/ui";
+import { useMyList } from "../myList";
 import { useServerEvents } from "../events";
 
 function availabilityText(a: Availability): { text: string; tone: string } {
@@ -24,8 +25,8 @@ function availabilityText(a: Availability): { text: string; tone: string } {
 export function Detail() {
   const id = Number(useParams().id);
   const nav = useNavigate();
-  const qc = useQueryClient();
-  const { data: t, refetch } = useQuery({ queryKey: ["title", id], queryFn: () => api.title(id) });
+  const list = useMyList();
+  const { data: t } = useQuery({ queryKey: ["title", id], queryFn: () => api.title(id) });
   // The release search may still be running: poll availability briefly.
   const avail = useQuery({
     queryKey: ["availability", id],
@@ -55,39 +56,35 @@ export function Detail() {
   const services = t.watchOn ? t.watchOn.services : tagServices;
   const stores = t.watchOn?.stores ?? [];
   const resumable = t.watch && !t.watch.watched && t.watch.positionS > 30;
-  const toggleList = async () => {
-    await (t.inMyList ? api.removeFromList(id) : api.addToList(id));
-    await refetch();
-    void qc.invalidateQueries({ queryKey: ["home"] });
-  };
+  const inList = list.has(id) ?? t.inMyList;
 
   return (
     <Page>
-      <section className="relative -mt-24 h-[46rem] overflow-hidden" data-row="detail-hero">
-        {t.backdropPath && <img src={img("w1280", t.backdropPath)} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-        <div className="hero-scrim absolute inset-0" />
-        <div className="relative flex h-full max-w-[56rem] flex-col justify-end px-16 pb-12">
-          <h1 className="mb-3 text-7xl font-black leading-none" data-testid="detail-title">
+      <section className="under-nav relative overflow-hidden lg:h-[46rem]" data-row="detail-hero">
+        {t.backdropPath && <img src={img("w1280", t.backdropPath)} alt="" className="absolute inset-x-0 top-0 h-[60vw] w-full object-cover lg:h-full" />}
+        <div className="hero-scrim absolute inset-x-0 top-0 h-[60vw] lg:h-full" />
+        <div className="relative flex h-full max-w-[56rem] flex-col justify-end px-4 pb-6 pt-[42vw] lg:px-16 lg:pb-12 lg:pt-0">
+          <h1 className="mb-3 text-4xl lg:text-7xl font-black leading-none" data-testid="detail-title">
             {t.title}
           </h1>
-          {t.tagline && <div className="mb-4 text-2xl italic text-white/70">{t.tagline}</div>}
-          <div className="mb-4 flex flex-wrap items-center gap-4 text-xl text-white/80">
+          {t.tagline && <div className="mb-3 text-base italic lg:mb-4 lg:text-2xl text-white/70">{t.tagline}</div>}
+          <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm lg:mb-4 lg:gap-4 lg:text-xl text-white/80">
             {t.year && <span>{t.year}</span>}
-            {t.certification && <span className="rounded border border-white/50 px-2 text-base">{t.certification}</span>}
+            {t.certification && <span className="rounded border border-white/50 px-1.5 text-xs lg:px-2 lg:text-base">{t.certification}</span>}
             {t.runtimeMin && <span>{Math.floor(t.runtimeMin / 60)}h {t.runtimeMin % 60}m</span>}
             {t.rating && <span className="font-semibold text-ok">★ {t.rating.toFixed(1)}</span>}
             <span>{t.genres.join(" · ")}</span>
           </div>
-          <p className="mb-4 line-clamp-4 text-xl text-white/90">{t.overview}</p>
-          <div className="mb-2 text-lg text-white/60">
+          <p className="mb-3 text-base lg:mb-4 lg:line-clamp-4 lg:text-xl text-white/90">{t.overview}</p>
+          <div className="mb-3 text-sm text-white/60 lg:mb-2 lg:text-lg">
             {t.director && <>Director: {t.director} · </>}
             {t.cast.slice(0, 4).map((c) => c.name).join(", ")}
           </div>
           {(services.length > 0 || stores.length > 0) && (
-            <div className="mb-4 flex flex-wrap items-center gap-3 text-xl text-white/70" data-testid="services" data-source={t.watchOn ? "tmdb" : "releases"}>
+            <div className="mb-4 flex flex-wrap items-center gap-2 text-sm text-white/70 lg:gap-3 lg:text-xl" data-testid="services" data-source={t.watchOn ? "tmdb" : "releases"}>
               <span>{services.length ? "On" : "Rent or buy on"}</span>
               {(services.length ? services : stores).map((s) => (
-                <span key={s.code} className="rounded-md px-3 py-1 text-lg font-bold" style={SERVICE_STYLE[s.code] ?? { background: "rgba(255,255,255,0.15)", color: "#fff" }}>
+                <span key={s.code} className="rounded-md px-2 py-0.5 text-sm font-bold lg:px-3 lg:py-1 lg:text-lg" style={SERVICE_STYLE[s.code] ?? { background: "rgba(255,255,255,0.15)", color: "#fff" }}>
                   {s.name}
                 </span>
               ))}
@@ -95,10 +92,10 @@ export function Detail() {
               {t.watchOn && <span className="text-sm text-white/40">via JustWatch</span>}
             </div>
           )}
-          <div className={`mb-8 text-xl ${a.tone}`} data-testid="availability">
+          <div className={`mb-5 text-sm lg:mb-8 lg:text-xl ${a.tone}`} data-testid="availability">
             {a.text}
           </div>
-          <FocusGroup focusKey="detail-actions" className="flex gap-4">
+          <FocusGroup focusKey="detail-actions" className="flex flex-wrap gap-3 max-lg:[&>*]:flex-1 lg:gap-4">
             <Button primary focusKey="detail-play" testId="detail-play" icon={<PlayIcon />} onEnter={() => nav(`/watch/${id}`)}>
               {resumable ? `Resume ${fmtTime(t.watch!.positionS)}` : "Play"}
             </Button>
@@ -107,8 +104,8 @@ export function Detail() {
                 Start over
               </Button>
             )}
-            <Button testId="detail-list" onEnter={toggleList}>
-              {t.inMyList ? "✓ My List" : "+ My List"}
+            <Button testId="detail-list" onEnter={() => list.set(id, !inList)}>
+              {inList ? "✓ My List" : "+ My List"}
             </Button>
           </FocusGroup>
         </div>

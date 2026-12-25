@@ -16,6 +16,12 @@ html {
     font-size: calc(100vw / 120);
   }
 }
+/* A touchscreen laptop or tablet: the scaled layout gets too small for a finger. */
+@media (min-width: 1024px) and (any-pointer: coarse) {
+  html:not(.tv) {
+    font-size: max(14px, calc(100vw / 120));
+  }
+}
 body {
   @apply bg-ink text-white font-sans antialiased;
   overflow-x: hidden;
@@ -70,6 +76,34 @@ html.tv #root::-webkit-scrollbar {
 .hero-scrim {
   background: linear-gradient(90deg, rgba(20, 20, 20, 0.95) 0%, rgba(20, 20, 20, 0.6) 38%, rgba(20, 20, 20, 0) 70%),
     linear-gradient(0deg, #141414 0%, rgba(20, 20, 20, 0) 35%);
+}
+
+/* A finger gets a press, not a focus ring. */
+html.touch .focus-pop:active {
+  transform: scale(0.97);
+}
+
+/* The phone's header and tabs clear the notch and the home bar; heroes slide under the header. */
+.page {
+  padding-bottom: 6rem;
+}
+.under-nav {
+  margin-top: -6rem;
+}
+@media (max-width: 1023.98px) {
+  .page {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+  .phone-header {
+    height: calc(3.5rem + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+  }
+  .phone-tabs {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .under-nav {
+    margin-top: calc(-3.5rem - env(safe-area-inset-top));
+  }
 }
 
 /* Row paddles are pointer-only: hidden (and unclickable) once a key is pressed. */

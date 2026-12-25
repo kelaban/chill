@@ -8,7 +8,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, devices } = require("playwright");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "chill-e2e-"));
 const out = path.join(root, "test-results");
@@ -92,6 +92,7 @@ try {
     return { card: f?.getAttribute("data-testid"), row: row?.getAttribute("data-row"), left: row?.querySelector("[data-scroll-key]")?.scrollLeft ?? 0, y: document.getElementById("root").scrollTop };
   });
   await page.waitForFunction(() => document.querySelector("[data-focused=true]")?.getAttribute("data-testid")?.startsWith("card-"));
+  await page.waitForTimeout(300); // Back puts the focus back just after the page appears
   await press("ArrowDown", 2);
   await press("ArrowRight", 14);
   await page.waitForTimeout(400);
@@ -148,6 +149,16 @@ try {
   await page.screenshot({ path: path.join(out, "home-pointer.png") });
 
   console.log("search");
+  // TV shows are hidden unless CHILL_SHOWS=1.
+  await page.goto(`${base}/search?q=in`);
+  await page.waitForSelector("[data-testid=search-results] [data-testid^=card-]");
+  await page.waitForTimeout(500);
+  check(!(await page.$("[data-testid=show-results]")) && !(await page.$("[data-testid=nav-tv-shows]")), "TV shows are hidden from the menu and from search");
+  const showsOn = async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: { ...(await r.json()), shows: true } });
+  };
+  await page.route("**/api/health*", showsOn);
   await page.goto(`${base}/search?q=in`);
   await page.waitForSelector("[data-testid=show-results] [data-testid^=card-]");
   await page.waitForSelector("[data-testid=search-results] [data-testid^=card-]");
@@ -156,6 +167,9 @@ try {
     return { movies: top("[data-testid=search-results]"), shows: top("[data-testid=show-results]") };
   });
   check(order.movies < order.shows, `movies come before TV shows in search (movies at ${Math.round(order.movies)}px, shows at ${Math.round(order.shows)}px)`);
+
+  check(!!(await page.$("[data-testid=nav-tv-shows]")), "…and come back when switched on");
+  await page.unroute("**/api/health*", showsOn);
 
   console.log("search by people");
   await page.goto(`${base}/search?q=denis%20villeneuve`);
@@ -317,9 +331,7 @@ try {
   await page.waitForTimeout(800);
 
   console.log("TV shows");
-  await page.goto(`${base}/`);
-  await page.waitForSelector("[data-testid=nav-tv-shows]");
-  await page.click("[data-testid=nav-tv-shows]");
+  await page.goto(`${base}/shows`); // hidden from the menu, still there
   await page.waitForSelector("[data-testid=row-tv-netflix]");
   check(true, "TV Shows lists shows by service");
   await page.click("[data-testid=card-tt4574334]");
@@ -359,6 +371,88 @@ try {
     await press("Escape");
     await page.waitForTimeout(800);
   } else check(false, "something is unfinished by now, so Home should have a Resume hero");
+
+  console.log("phone: browse and save");
+  {
+    const ctx = await browser.newContext({ ...devices["iPhone 13"] });
+    const m = await ctx.newPage();
+    m.on("pageerror", (e) => errors.push(`phone: ${e}`));
+    await m.goto(`${base}/`);
+    await m.tap("[data-testid=profile-1]");
+    await m.waitForSelector("[data-testid=row-popular]");
+    await m.goto(`${base}/`); // as the phone opens it from then on: straight to Home
+    await m.waitForSelector("[data-testid=row-popular]");
+    const fits = () => m.evaluate(() => document.getElementById("root").scrollWidth <= innerWidth);
+    check((await m.locator("[data-testid=tabs] button").count()) === 4 && (await fits()), "Home fits the screen, with four tabs at the bottom");
+    check(!(await m.$("[data-focused=true]")), "no remote-style highlight");
+    const list = async () => (await fetch(`${base}/api/my-list?profile=1`)).json();
+    const save = m.locator("[data-testid=row-popular] [data-testid^=save-][aria-pressed=false]").first();
+    const saveId = await save.getAttribute("data-testid");
+    const id = Number(saveId.slice(5));
+    const inRow = m.locator(`[data-testid=row-popular] [data-testid=${saveId}]`);
+    // A failed save undoes itself and says so.
+    await m.route("**/api/my-list/*", (r) => r.abort());
+    await inRow.tap();
+    await m.waitForSelector("[role=alert]");
+    check((await inRow.getAttribute("aria-pressed")) === "false", "a save that fails is undone, with a message");
+    await m.unroute("**/api/my-list/*");
+    const saved = m.waitForResponse((r) => r.url().includes(`/api/my-list/${id}`) && r.ok());
+    await inRow.tap();
+    await saved;
+    check(new URL(m.url()).pathname === "/" && (await inRow.getAttribute("aria-pressed")) === "true" && (await list()).includes(id), `+ on a poster saves it without leaving Home (${id})`);
+    await m.screenshot({ path: path.join(out, "phone-home.png") });
+    // Back keeps your place; a new page starts at the top.
+    await m.locator("[data-testid=row-top-rated] [data-testid^=card-]").first().scrollIntoViewIfNeeded();
+    await m.waitForTimeout(300);
+    await m.evaluate(() => addEventListener("click", () => (window.tappedAt = scrollY), { capture: true, once: true }));
+    await m.locator("[data-testid=row-top-rated] [data-testid^=card-]").first().tap({ position: { x: 40, y: 120 } });
+    await m.waitForSelector("[data-testid=detail-title]");
+    await m.waitForTimeout(200);
+    const y = await m.evaluate(() => window.tappedAt);
+    check(y > 0 && (await m.evaluate(() => scrollY)) === 0 && (await fits()), "a film opens at its top");
+    await m.tap("[data-testid=nav-back]");
+    await m.waitForSelector("[data-testid=row-top-rated]");
+    await m.waitForTimeout(300);
+    check(Math.abs((await m.evaluate(() => scrollY)) - y) < 4, `Back returns to the same place (${y}px down)`);
+    await m.tap("[data-testid=nav-my-list]");
+    await m.waitForSelector(`[data-testid=card-${id}]`);
+    check(true, "the film is on My List");
+    const removed = m.waitForResponse((r) => r.request().method() === "DELETE" && r.ok());
+    await m.tap(`[data-testid=${saveId}]`);
+    await removed;
+    await m.waitForSelector(`[data-testid=card-${id}]`, { state: "detached" });
+    check(!(await list()).includes(id), "✓ takes it off again");
+    await m.tap("[data-testid=nav-search]");
+    await m.fill("[data-testid=search-input]", "dune");
+    await m.waitForSelector("[data-testid=search-results] [data-testid^=card-]");
+    await m.press("[data-testid=search-input]", "Enter");
+    check(!(await m.$("[data-testid=key-a]")) && /\/search/.test(m.url()) && (await fits()), "search uses the phone's keyboard, and Enter just puts it away");
+    await m.screenshot({ path: path.join(out, "phone-search.png") });
+    await m.tap("[data-testid=nav-movies]");
+    await m.waitForSelector("[data-testid^=card-]");
+    check(await fits(), "Movies fits the screen");
+    await ctx.close();
+  }
+
+  console.log("touchscreen laptop");
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, hasTouch: true });
+    const l = await ctx.newPage();
+    l.on("pageerror", (e) => errors.push(`laptop: ${e}`));
+    await l.addInitScript(() => localStorage.setItem("chill.profile", "1"));
+    await l.goto(`${base}/`);
+    const save = l.locator("[data-testid=row-popular] [data-testid^=save-]").first();
+    await save.waitFor();
+    const box = await save.boundingBox();
+    check(box.width >= 44 && box.height >= 44, `the save button is finger-sized (${Math.round(box.width)}px)`);
+    const was = await save.getAttribute("aria-pressed");
+    await save.tap();
+    await l.waitForTimeout(300);
+    check((await save.getAttribute("aria-pressed")) !== was && new URL(l.url()).pathname === "/", "a tap saves from the poster");
+    await l.screenshot({ path: path.join(out, "laptop-home.png") });
+    await ctx.close();
+  }
+  check(!(await page.$("[data-testid^=save-]")), "the TV has no save buttons on posters");
 
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join("; ")}` : ""}`);
   await browser.close();

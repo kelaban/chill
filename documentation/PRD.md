@@ -95,7 +95,7 @@ a 20 GB file takes ~5 min at 500 Mbps, ~27 min at 100 Mbps.
 
 ## Non-goals (v1)
 
-- TV shows (chill.institute supports them; planned for a later phase).
+- TV shows (built in Phase 6, but hidden: they don't work well enough and aren't a priority; DECISIONS D65).
 - Live TV, music, photos.
 - Offline downloads to phones; watching outside the home.
 - Public hosting, sharing outside the household, multi-household.

@@ -192,6 +192,9 @@ profile per title: `domain/subtitles.ts` → `pickSubtitle`.
 
 ### TV shows
 
+**Hidden by default** (`CHILL_SHOWS=1` brings them back; DECISIONS D65): no menu item, no
+show search, no episodes on Home. The pages, API and data below are unchanged.
+
 chill.institute serves the TV catalog (rows by service, show detail with
 seasons, season episodes, and its own pick of release per episode); Cinemeta's
 keyless series catalog adds search. Each episode is a row in `episodes` and

@@ -13,8 +13,8 @@ real on the TV.
 | 2 | Quality ladder, local tier & storage manager | `plans/phase-2-quality-ladder-and-storage.md` | Built; TV acceptance pending |
 | 3 | Netflix polish & personalization | `archive/phase-3a-scrub-previews-and-resume-hero.md` (3a) | Taste rows, where-it-streams, scrub previews, Resume hero built; rest to plan |
 | 4 | Playback robustness (remux, audio, subtitles) | `plans/phase-4-subtitles.md` (4a) | Compat remux + subtitles built; TV check pending |
-| 5 | Phone & Google Cast | to write | — |
-| 6 | TV shows | `plans/phase-6-tv-shows.md` | Built; real-data + TV check pending |
+| 5 | Phone & Google Cast | `archive/phase-5a-phone-browsing.md` (5a) | Phone + touch browsing and saving built; Cast to plan |
+| 6 | TV shows | `plans/phase-6-tv-shows.md` | Built, then **hidden** (D65): not good enough, not a priority |
 
 ---
 
@@ -63,7 +63,7 @@ track pickers, language preferences fed into the ranker.
 
 ## Phase 5 — Phone & Google Cast
 
-Phone layout as a PWA; Cast sender to the G3's built-in Google Cast (Default
+Phone layout (built, 5a); Cast sender to the G3's built-in Google Cast (Default
 Media Receiver first, custom receiver if progress reporting needs it); "play on
 TV" handoff. LAN-only — if Phase 0 shows the Cast sender needs a secure context,
 serve chill over HTTPS on the LAN (Caddy with a DNS-01 certificate for a private
