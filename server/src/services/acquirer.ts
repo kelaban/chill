@@ -256,6 +256,17 @@ async function preferredFor(ctx: Ctx, tmdbId: number) {
   return ws ? { releaseId: ws.last_release_id, edition: ws.last_edition } : undefined;
 }
 
+/**
+ * The ranking every upgrade decision uses, so scores can be compared. Prefers the
+ * same edition (so resume positions line up), but never "the same release": that
+ * bonus is for the fast copy, and here it would pin the upgrade to the 1080p copy
+ * watched last time.
+ */
+async function upgradeRanking(ctx: Ctx, tmdbId: number) {
+  const prefer = await preferredFor(ctx, tmdbId);
+  return ranking(ctx, tmdbId, prefer ? { edition: prefer.edition } : undefined);
+}
+
 /** Releases worth fetching as the upgrade, best score first, without those that failed lately or are already coming. */
 async function upgradeCandidates(ctx: Ctx, tmdbId: number, instantPick: Scored | null, skip?: string | null): Promise<Scored[]> {
   const tries = ctx.db
@@ -263,11 +274,7 @@ async function upgradeCandidates(ctx: Ctx, tmdbId: number, instantPick: Scored |
     .pluck()
     .get(tmdbId, ctx.clock.now() - FAILED_FOR_MS) as number;
   if (tries + (skip ? 1 : 0) >= MAX_UPGRADE_TRIES) return [];
-  // Prefer the same edition (so resume positions line up), but never "the same
-  // release": that bonus is for the fast copy, and here it would pin the upgrade
-  // to the 1080p copy watched last time.
-  const prefer = await preferredFor(ctx, tmdbId);
-  const r = await ranking(ctx, tmdbId, prefer ? { edition: prefer.edition } : undefined);
+  const r = await upgradeRanking(ctx, tmdbId);
   const excluded = excludedReleases(ctx, tmdbId);
   if (skip) excluded.add(skip);
   for (const id of ctx.db.prepare(`SELECT release_id FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE} AND release_id IS NOT NULL`).pluck().all(tmdbId) as string[]) excluded.add(id);
@@ -532,7 +539,7 @@ async function upgradeBackup(ctx: Ctx, a: AcqRow): Promise<Scored | null> {
   if (!rel) return null;
   const beat = copyToBeat(ctx, a.tmdb_id).pick;
   const others = await upgradeCandidates(ctx, a.tmdb_id, beat);
-  const mine = (await ranking(ctx, a.tmdb_id)).target.find((s) => s.release.id === rel.id);
+  const mine = (await upgradeRanking(ctx, a.tmdb_id)).target.find((s) => s.release.id === rel.id);
   if (!mine) return others[0] ?? null;
   const all = [...others, mine].sort((x, y) => y.score - x.score);
   const plan = planUpgradeRace(all, beat?.facts.dynamicRange);

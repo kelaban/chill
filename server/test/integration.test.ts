@@ -654,6 +654,37 @@ describe("upgrade race: best copy first, the safe one as backup (D63)", () => {
     expect(rows(ID).map((r) => r.state)).toEqual(["transferring", "failed"]);
     await api("DELETE", `/api/titles/${ID}/play`);
   });
+
+  // The Apartment, 2026-12-26: once watching began, the "same edition" bonus went to every
+  // release but the one downloading, so its duplicate listing outscored it and was raced.
+  it("while the film plays, a slow upgrade races a different release, not a second listing of itself", async () => {
+    const ID = 37799;
+    const real = ctx.svc.chill.search;
+    ctx.svc.chill.search = async (q) => {
+      const by = new Map((await real(q)).map((r) => [r.id, r]));
+      const dv = by.get(`${ID}-2160dv`)!;
+      const small = by.get(`${ID}-1080hdr`)!;
+      return [
+        by.get(`${ID}-1080`)!,
+        { ...dv, seeders: 15, sizeBytes: 28.41e9 },
+        { ...dv, id: `${ID}-2160dv-again`, seeders: 9, sizeBytes: 28.45e9 },
+        { ...small, id: `${ID}-1080dv`, seeders: 6, sizeBytes: 7e9, info: { ...small.info!, hdr: "DV" } },
+      ];
+    };
+    try {
+      await api("POST", `/api/titles/${ID}/play`);
+      await advance(10_000);
+      transfer(ID, "2160dv").durationMs = 3_600_000;
+      const playing = ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ? AND quality = 'instant' LIMIT 1").pluck().get(ID) as string;
+      await api("POST", "/api/progress", { profileId: 1, tmdbId: ID, variantId: playing, positionS: 5, durationS: 7200, event: "heartbeat" });
+      await advance(120_000, 5000);
+      expect(rows(ID).map((r) => r.release_id)).toEqual([`${ID}-2160dv`, `${ID}-1080dv`]);
+      expect(rows(ID)[1]!.races).not.toBeNull();
+    } finally {
+      ctx.svc.chill.search = real;
+      await api("DELETE", `/api/titles/${ID}/play`);
+    }
+  });
 });
 
 describe("subtitles put.io finds late", () => {
