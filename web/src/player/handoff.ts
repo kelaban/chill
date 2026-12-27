@@ -21,6 +21,8 @@ export interface EngineEvents {
   onSwitched?(r: SwitchReport, stream: StreamInfo): void;
   /** A copy can't switch in by itself: it waits for a pause or skip (null = no longer). */
   onWaiting?(up: UpgradeReady | null): void;
+  /** No cuts left to switch on: have the server look for more from `positionS`. The answer comes back through `upgrade()`. */
+  onNeedCuts?(up: UpgradeReady, positionS: number): void;
   onError?(err: MediaError | null, variantId: string): void;
   onEnded?(): void;
   /** The stream ran out long before the film did. */
@@ -68,6 +70,14 @@ export function nextCut(cuts: number[], nowS: number, minLeadS: number): number 
   return null;
 }
 
+/** Pure: would looking for cuts from `nowS` cover film that `up`'s last search didn't? */
+export function needsRescan(up: UpgradeReady, nowS: number, durationS: number): boolean {
+  if (!up.scanned) return false;
+  if (durationS && nowS + LEAD_S >= durationS) return false; // nearly over: too late for any cut
+  if (nowS < up.scanned.fromS - 1) return true;
+  return nowS + RESCAN_LEAD_S >= up.scanned.toS && !(durationS && up.scanned.toS >= durationS);
+}
+
 /** Pure: playbackRate that closes a timeline error (s) over ~1 s, gently. */
 export function correctionRate(errorS: number): number {
   return Math.min(1.08, Math.max(0.92, 1 - errorS));
@@ -107,6 +117,12 @@ type RVFC = (cb: (now: number, meta: { mediaTime: number; presentedFrames: numbe
 
 const PREROLL_S = 1.2;
 const LEAD_S = 15;
+/** Ask for more cuts this long before the searched stretch ends: the search itself takes a while. */
+const RESCAN_LEAD_S = 60;
+/** Searches in a row that may come back useless (too slow, or no cuts) before leaving it to a pause or skip. */
+const MAX_RESCANS = 3;
+/** A search not answered by then has failed. */
+const RESCAN_WAIT_MS = 120_000;
 /** "Ended" with more than this left isn't the end: files and their stated length differ by a few seconds at most. */
 const EARLY_END_S = 30;
 /** Skipping must stay quick: past this, let the TV land where it likes. */
@@ -141,6 +157,9 @@ export class HandoffEngine {
   private generation = 0; // bumps on seek/load to cancel in-flight handoffs
   private busy = false;
   private atBreak: UpgradeReady | null = null;
+  private announced: UpgradeReady | null = null;
+  /** Searches for more cuts for copy `to`; `askedAt` is null when none is under way. */
+  private rescans: { to: string; count: number; askedAt: number | null } = { to: "", count: 0, askedAt: null };
   private destroyed = false;
   private lastFrame: Frame | null = null;
   /** Compat streams start their clock at 0; this is where 0 sits in the film. */
@@ -183,7 +202,42 @@ export class HandoffEngine {
   private set naturalBreak(up: UpgradeReady | null) {
     if (up === this.atBreak) return;
     this.atBreak = up;
-    this.ev.onWaiting?.(up);
+    this.announceWaiting();
+  }
+  /** Say a copy needs a pause, but not while a search for more cuts may let it in by itself. */
+  private announceWaiting() {
+    const up = this.atBreak;
+    const waiting = up && !this.searching(up) ? up : null;
+    if (waiting === this.announced) return;
+    this.announced = waiting;
+    this.ev.onWaiting?.(waiting);
+  }
+
+  /** Is a search for more cuts under way, or due now? */
+  private searching(up: UpgradeReady): boolean {
+    if (this.opts.tv || !this.ev.onNeedCuts || !up.scanned || this.compat || this.needsCompat(up.to)) return false;
+    const r = this.rescans;
+    if (r.to === up.to.variantId) {
+      if (r.askedAt !== null) return performance.now() - r.askedAt < RESCAN_WAIT_MS;
+      if (r.count >= MAX_RESCANS) return false;
+    }
+    return needsRescan(up, this.now(), this.duration());
+  }
+
+  /** Out of cuts: ask the server for more once the film nears (or has left) the end of the searched stretch. */
+  private rescanIfNeeded() {
+    const up = this.atBreak;
+    if (!up || this.busy) return;
+    if (this.searching(up)) {
+      if (this.rescans.to !== up.to.variantId) this.rescans = { to: up.to.variantId, count: 0, askedAt: null };
+      if (this.rescans.askedAt === null) {
+        this.rescans.count++;
+        this.rescans.askedAt = performance.now();
+        this.ev.onDebug?.(`out of cuts; asking for more from ${this.now().toFixed(1)} s`);
+        this.ev.onNeedCuts?.(up, this.now());
+      }
+    }
+    this.announceWaiting();
   }
 
   private needsCompat(s: StreamInfo): boolean {
@@ -219,7 +273,11 @@ export class HandoffEngine {
     v.preload = "auto";
     v.className = "absolute inset-0 h-full w-full bg-black object-contain";
     v.setAttribute("data-testid", "video");
-    v.addEventListener("timeupdate", () => v === this.active && this.ev.onTime?.(this.now(), this.duration()));
+    v.addEventListener("timeupdate", () => {
+      if (v !== this.active) return;
+      this.ev.onTime?.(this.now(), this.duration());
+      this.rescanIfNeeded();
+    });
     v.addEventListener("play", () => v === this.active && this.ev.onPlaying?.(true));
     v.addEventListener("pause", () => {
       if (v !== this.active || this.busy) return;
@@ -573,6 +631,7 @@ export class HandoffEngine {
   async upgrade(up: UpgradeReady): Promise<void> {
     if (up.fromVariantId !== this.variantId || up.to.variantId === this.variantId) return;
     this.pending = up;
+    if (this.rescans.to === up.to.variantId) this.rescans.askedAt = null; // answered
     this.ev.onDebug?.(`upgrade ${up.mode} → ${up.to.label}`);
     // Frame-exact handoffs need the element clock to be the film clock; compat
     // streams (either side) switch at the next pause or seek instead.
@@ -599,10 +658,15 @@ export class HandoffEngine {
       try {
         const ok = up.mode === "seamless" ? await this.seamlessAt(up, c, gen) : await this.blackSegmentAt(up, c, gen);
         if (ok) return;
-        if (gen !== this.generation) return; // seeked/reloaded: seekTo re-arms
+        if (gen !== this.generation) {
+          // Skipped or reloaded meanwhile: plan again from there (seekTo couldn't, this was still busy).
+          if (this.pending && !this.destroyed) void this.upgrade(this.pending);
+          return;
+        }
       } catch (err) {
         this.ev.onDebug?.(`handoff failed: ${(err as Error).message}`);
         this.resetStandby();
+        this.rescans = { to: up.to.variantId, count: MAX_RESCANS, askedAt: null }; // more cuts wouldn't help
         this.naturalBreak = up;
         return;
       }
@@ -629,7 +693,7 @@ export class HandoffEngine {
     });
   }
 
-  private async prepareStandby(up: UpgradeReady, toAt: number) {
+  private async prepareStandby(up: UpgradeReady, toAt: number, gen = this.generation) {
     const s = this.standby;
     s.muted = true;
     s.volume = 0;
@@ -642,7 +706,7 @@ export class HandoffEngine {
     if (this.opts.tv) return; // nothing plays meanwhile on the TV: don't add to the wait
     // Let it buffer a few seconds before we commit.
     const t0 = performance.now();
-    while (bufferedAhead(s) < 4 && performance.now() - t0 < 15_000) await new Promise((r) => setTimeout(r, 100));
+    while (gen === this.generation && bufferedAhead(s) < 4 && performance.now() - t0 < 15_000) await new Promise((r) => setTimeout(r, 100));
   }
 
   private async seamlessAt(up: UpgradeReady, c: number, gen: number): Promise<boolean> {
@@ -650,7 +714,7 @@ export class HandoffEngine {
     try {
       const map = (t: number) => up.a * t + up.b;
       const prerollAt = c - PREROLL_S;
-      await this.prepareStandby(up, map(prerollAt));
+      await this.prepareStandby(up, map(prerollAt), gen);
       this.nextSub = this.subFor(up.to, up);
       this.applySubtitle(this.standby, this.nextSub, 0);
       if (gen !== this.generation || this.active.currentTime > prerollAt) return false; // too late for this cut

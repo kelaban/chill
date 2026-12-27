@@ -13,6 +13,8 @@ import { variant, type VariantRow } from "./storage.js";
 // the new copy, 3. decide the handoff mode, 4. tell the player.
 
 const RATE = 8000;
+/** How far past the playhead to look for cuts; the player asks again when it runs out. */
+const SCAN_S = 300;
 
 async function align(ctx: Ctx, from: VariantRow, to: VariantRow): Promise<AlignmentResult> {
   const cachedRow = ctx.db.prepare("SELECT a, b, residual_ms, aligned, reason FROM variant_alignments WHERE from_id = ? AND to_id = ?").get(from.id, to.id) as
@@ -59,11 +61,13 @@ export async function prepareUpgrade(ctx: Ctx, fromId: string, toId: string, atS
 
   let cutsFrom: number[] = [];
   let hasUsableBlackSegment = false;
+  let scanned: UpgradeReady["scanned"] = null;
   if (al.aligned && sameDynamicRange) {
     const toIn = await mediaInput(ctx, to);
     const startTo = Math.max(0, al.a * now + al.b);
-    const cuts = await detectCuts(toIn, startTo, 300);
+    const cuts = await detectCuts(toIn, startTo, SCAN_S);
     const toFrom = (t: number) => (t - al.b) / al.a;
+    scanned = { fromS: now, toS: toFrom(startTo + SCAN_S) };
     if (ctx.cfg.tv.twoDecoders) {
       cutsFrom = cuts.scenes.map(toFrom);
     } else {
@@ -83,6 +87,7 @@ export async function prepareUpgrade(ctx: Ctx, fromId: string, toId: string, atS
     a: al.a,
     b: al.b,
     cutsFrom,
+    scanned,
     mode: finalMode,
     better: to.quality === "target" && from.release_id !== to.release_id,
   };

@@ -247,6 +247,8 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       },
       onSubtitle: (t) => setCurSub(t),
       onCues: (c) => setCues(c),
+      onNeedCuts: (up, positionS) =>
+        void api.refreshUpgrade(tmdbId, { fromVariantId: up.fromVariantId, toVariantId: up.to.variantId, positionS }).catch(() => undefined), // unanswered: the engine gives up on it
       onWaiting: (up) => setBetterWaiting(!!up?.better),
       onSwitched: (r, to) => {
         setLabel(to.label);

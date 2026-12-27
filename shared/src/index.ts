@@ -198,6 +198,8 @@ export interface UpgradeReady {
   b: number;
   /** Cut points in the *from* timeline (seconds), ascending. */
   cutsFrom: number[];
+  /** The stretch searched for cuts, in the *from* timeline; null when no cut could help (different cuts or picture types). */
+  scanned?: { fromS: number; toS: number } | null;
   mode: HandoffMode;
   /** A higher-quality release, not just the same one from home. */
   better: boolean;

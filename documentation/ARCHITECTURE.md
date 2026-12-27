@@ -150,8 +150,11 @@ the next natural break with proportional mapping). Result is stored in
 
 **2. Any switch must happen somewhere it can't be seen.** The server runs ffmpeg
 `scdet` (scene-change) and `blackdetect` on the *target* file over the next ~5 min
-past the playhead and sends cut points, refreshed as playback moves. The switch
-always lands exactly on a cut.
+past the playhead and sends cut points, with the stretch it searched
+(`UpgradeReady.scanned`). When the player runs out of cuts near the end of that
+stretch, or skips outside it, it asks for a new search from where it is
+(`POST …/upgrade/refresh`; DECISIONS D69). The switch always lands exactly on a cut.
+The TV doesn't use cuts (below), so it never asks.
 
 **3. The new file must be ready before the old one lets go.** On the client:
 

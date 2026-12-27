@@ -150,6 +150,17 @@ describe("play → instant → seamless upgrade → home copy", () => {
     // The latest upgrade points at the local copy.
     const last = ups[ups.length - 1]!;
     expect(last.to.label).toContain("Home");
+
+    // Out of cuts (say, after a skip back): the player asks again from where it is.
+    expect(first.scanned).toMatchObject({ fromS: 30 });
+    events.length = 0;
+    await api("POST", `/api/titles/${HEAT}/upgrade/refresh`, { fromVariantId: instantId, toVariantId: last.to.variantId, positionS: 5 });
+    await advance(2000);
+    const again = events.find((e): e is { type: "upgrade"; upgrade: UpgradeReady } => e.type === "upgrade")!.upgrade;
+    expect(again.mode).toBe("seamless");
+    expect(again.scanned!.fromS).toBe(5);
+    expect(again.scanned!.toS).toBeCloseTo(305, 0);
+    expect(again.cutsFrom[0]).toBeCloseTo(20, 0);
   });
 
   it("makes scrub previews from the home copy, and maps them onto the fast copy being played", async () => {
