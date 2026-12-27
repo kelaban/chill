@@ -687,6 +687,25 @@ describe("upgrade race: best copy first, the safe one as backup (D63)", () => {
   });
 });
 
+describe("room for the copy home", () => {
+  // The Apartment, 2026-12-26: the running copy job counted its own film as already stored,
+  // so with an empty 50 GB library a 28.4 GB film waited for space forever.
+  it("a film over half the home limit fits an empty library", async () => {
+    const ID = 10681;
+    ctx.db.prepare("INSERT INTO settings (key, value_json) VALUES ('budgets', ?)").run(JSON.stringify({ local: { budgetBytes: 30e9 } }));
+    try {
+      await api("POST", `/api/titles/${ID}/play`);
+      await advance(60_000);
+      const home = ctx.db.prepare("SELECT resolution, size_bytes FROM variants WHERE tmdb_id = ? AND location = 'local' AND quality = 'target'").get(ID) as { resolution: number; size_bytes: number } | undefined;
+      expect(home?.resolution).toBe(2160);
+      expect(home!.size_bytes).toBeGreaterThan(15e9);
+    } finally {
+      ctx.db.prepare("DELETE FROM settings WHERE key = 'budgets'").run();
+      await api("DELETE", `/api/titles/${ID}/play`);
+    }
+  });
+});
+
 describe("subtitles put.io finds late", () => {
   // Like the player: heartbeat from the moment the fast copy is ready, so it stays
   // on put.io while it plays and can be asked again. Returns the playing copy.

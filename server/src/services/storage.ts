@@ -62,8 +62,11 @@ export function anythingPlaying(ctx: Ctx): boolean {
   return !!ctx.db.prepare("SELECT 1 FROM variants WHERE last_heartbeat_at > ? LIMIT 1").get(ctx.clock.now() - PLAYING_WINDOW_MS);
 }
 
-/** Bytes on a tier: stored variants plus what in-flight work has reserved. */
-export function usedBytes(ctx: Ctx, tier: Tier): number {
+/**
+ * Bytes on a tier: stored variants plus what in-flight work has reserved.
+ * `exceptCopying` leaves out one copy on its way home: the one asking for room.
+ */
+export function usedBytes(ctx: Ctx, tier: Tier, exceptCopying: string | null = null): number {
   const stored = ctx.db.prepare("SELECT COALESCE(SUM(size_bytes), 0) FROM variants WHERE location = ?").pluck().get(tier) as number;
   if (tier === "putio") {
     // Transfers in progress will land on put.io; count them now.
@@ -79,10 +82,10 @@ export function usedBytes(ctx: Ctx, tier: Tier): number {
   const mirroring = ctx.db
     .prepare(
       `SELECT COALESCE(SUM(v.size_bytes), 0) FROM jobs j JOIN variants v ON v.id = json_extract(j.payload_json, '$.variantId')
-       WHERE j.type = 'mirror.download' AND j.state = 'running'`,
+       WHERE j.type = 'mirror.download' AND j.state = 'running' AND v.id IS NOT ?`,
     )
     .pluck()
-    .get() as number;
+    .get(exceptCopying) as number;
   return stored + mirroring;
 }
 
@@ -171,12 +174,15 @@ export async function evictVariant(ctx: Ctx, id: string, reason: string): Promis
   log.info("evicted", { variant: id, tier: v.location, bytes: v.size_bytes, reason });
 }
 
-/** Admission control: may `sizeBytes` land on `tier`, for this title? Applies the evictions it needs. */
-export async function admitAndMakeRoom(ctx: Ctx, tier: Tier, sizeBytes: number, tmdbId: number): Promise<Admission> {
+/**
+ * Admission control: may `sizeBytes` land on `tier`, for this title? Applies the evictions it needs.
+ * A running copy home passes its variant as `copying`, so it isn't counted twice.
+ */
+export async function admitAndMakeRoom(ctx: Ctx, tier: Tier, sizeBytes: number, tmdbId: number, copying: string | null = null): Promise<Admission> {
   // A queued film waits for room rather than push out one ahead of it.
   const takeQueued = !ctx.db.prepare("SELECT 1 FROM download_queue WHERE tmdb_id = ?").get(tmdbId);
   const b = budget(ctx, tier);
-  const a = admit(sizeBytes, facts(ctx, tier), usedBytes(ctx, tier), b, new Date(ctx.clock.now()), { ...DEFAULT_EVICTION, takeQueued });
+  const a = admit(sizeBytes, facts(ctx, tier), usedBytes(ctx, tier, copying), b, new Date(ctx.clock.now()), { ...DEFAULT_EVICTION, takeQueued });
   if (!a.ok) return a;
   if (tier === "putio") {
     // The account itself must also have room (it may hold things chill doesn't own).
