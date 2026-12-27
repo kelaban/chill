@@ -84,6 +84,7 @@ export async function prepareUpgrade(ctx: Ctx, fromId: string, toId: string, atS
     b: al.b,
     cutsFrom,
     mode: finalMode,
+    better: to.quality === "target" && from.release_id !== to.release_id,
   };
   ctx.db.prepare("INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json").run(`upgrade:${from.tmdb_id}`, JSON.stringify({ ...up, at: ctx.clock.now() }));
   return up;

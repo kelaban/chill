@@ -199,6 +199,8 @@ export interface UpgradeReady {
   /** Cut points in the *from* timeline (seconds), ascending. */
   cutsFrom: number[];
   mode: HandoffMode;
+  /** A higher-quality release, not just the same one from home. */
+  better: boolean;
 }
 
 export type HandoffMode = "seamless" | "black-segment" | "natural-break";

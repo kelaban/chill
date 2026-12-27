@@ -167,6 +167,9 @@ always lands exactly on a cut.
 
 - **The LG TV can't** hold a second copy ready: it pauses the film (DECISIONS
   D60). There the switch waits for the next pause or skip.
+- While a **better** copy waits like that (`UpgradeReady.better`: another release,
+  not the same one from home), the player says "Higher quality version available ·
+  Pause to switch" for 8 s, then only with the controls (D67).
 - With `TV_TWO_DECODERS=0`, for other single-decoder players: single-element
   swap at a **black segment** at least as long as the measured swap latency;
   if none appears in the next 10 min, at the next natural break.

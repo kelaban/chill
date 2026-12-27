@@ -141,6 +141,7 @@ describe("play → instant → seamless upgrade → home copy", () => {
     expect(first.mode).toBe("seamless");
     expect(first.b).toBeCloseTo(2.5, 1); // the target copy has a 2.5 s lead-in
     expect(first.a).toBeCloseTo(1, 3);
+    expect(first.better).toBe(true);
     expect(first.cutsFrom[0]).toBeCloseTo(40, 0); // the film's cut at 40 s, in the instant timeline
 
     const local = ctx.db.prepare("SELECT * FROM variants WHERE tmdb_id = ? AND location = 'local'").get(HEAT) as { local_path: string } | undefined;

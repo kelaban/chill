@@ -167,6 +167,20 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   const [pending, setPending] = useState<number | null>(null);
   const pendingRef = useRef<{ t: number; presses: number; timer?: ReturnType<typeof setTimeout> } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  /** A better copy that can't switch in by itself: say so for 8 s, then only with the controls. */
+  const [betterWaiting, setBetterWaiting] = useState(false);
+  const [notice, setNotice] = useState<"off" | "announce" | "controls">("off");
+  useEffect(() => {
+    if (!betterWaiting) return;
+    // Not at once: a failed automatic switch may be about to get another go.
+    const show = setTimeout(() => setNotice("announce"), 3000);
+    const settle = setTimeout(() => setNotice("controls"), 11_000);
+    return () => {
+      clearTimeout(show);
+      clearTimeout(settle);
+      setNotice("off");
+    };
+  }, [betterWaiting]);
   const osdTimer = useRef<ReturnType<typeof setTimeout>>();
   // Subtitles + audio
   const [subs, setSubs] = useState<SubtitleTrack[]>(stream.subtitles ?? []);
@@ -220,6 +234,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       },
       onSubtitle: (t) => setCurSub(t),
       onCues: (c) => setCues(c),
+      onWaiting: (up) => setBetterWaiting(!!up?.better),
       onSwitched: (r, to) => {
         setLabel(to.label);
         setVariantId(to.variantId);
@@ -512,6 +527,14 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
           </div>
         </div>
       </div>
+      {notice !== "off" && (
+        <div
+          data-testid="better-waiting"
+          className={`pointer-events-none absolute right-4 top-2 z-20 rounded-lg bg-black/70 px-3 py-1 text-sm text-white/90 transition-opacity duration-300 lg:right-16 lg:top-10 lg:px-6 lg:py-3 lg:text-2xl ${playing && (osd || notice === "announce") ? "opacity-100" : "opacity-0"}`}
+        >
+          Higher quality version available · Pause to switch
+        </div>
+      )}
       {cues.length > 0 && (
         <div
           data-testid="subtitle-text"

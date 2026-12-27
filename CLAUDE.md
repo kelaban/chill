@@ -84,7 +84,8 @@ alignment and the seamless switch, so most work never needs real credentials.
   test focus with D-pad *and* pointer. A pointer hover highlights but must never
   scroll (DECISIONS D50); pointer users page rows with the ‹ › paddles and the wheel.
 - **Upgrades never ask.** A better copy swaps in seamlessly (aligned, on a scene
-  cut). Don't add prompts or toasts for it; see `ARCHITECTURE.md` → *Seamless upgrade*.
+  cut). Don't add prompts or toasts for it, with one exception: when it can't switch by
+  itself (always so on the TV), a small line says to pause (DECISIONS D67); see `ARCHITECTURE.md` → *Seamless upgrade*.
 - **Three ways in, one app.** `lg:` (≥ 1024 px) classes are the TV/laptop layout; unprefixed
   ones are the phone. Phone behaviour hangs off `web/src/device.ts`; never let it reach the TV.
 - **TV shows are hidden** (`CHILL_SHOWS`, DECISIONS D65). Don't surface them in new UI.

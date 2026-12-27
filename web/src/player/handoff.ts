@@ -19,6 +19,8 @@ export interface EngineEvents {
   onTime?(positionS: number, durationS: number): void;
   onPlaying?(playing: boolean): void;
   onSwitched?(r: SwitchReport, stream: StreamInfo): void;
+  /** A copy can't switch in by itself: it waits for a pause or skip (null = no longer). */
+  onWaiting?(up: UpgradeReady | null): void;
   onError?(err: MediaError | null, variantId: string): void;
   onEnded?(): void;
   /** The stream ran out long before the film did. */
@@ -138,7 +140,7 @@ export class HandoffEngine {
   private pending: UpgradeReady | null = null;
   private generation = 0; // bumps on seek/load to cancel in-flight handoffs
   private busy = false;
-  private naturalBreak: UpgradeReady | null = null;
+  private atBreak: UpgradeReady | null = null;
   private destroyed = false;
   private lastFrame: Frame | null = null;
   /** Compat streams start their clock at 0; this is where 0 sits in the film. */
@@ -172,6 +174,16 @@ export class HandoffEngine {
     this.els = [this.makeVideo(), this.makeVideo()];
     this.show(this.els[0]);
     this.hide(this.els[1]);
+  }
+
+  /** The copy waiting for the next pause or skip. */
+  private get naturalBreak(): UpgradeReady | null {
+    return this.atBreak;
+  }
+  private set naturalBreak(up: UpgradeReady | null) {
+    if (up === this.atBreak) return;
+    this.atBreak = up;
+    this.ev.onWaiting?.(up);
   }
 
   private needsCompat(s: StreamInfo): boolean {
@@ -575,6 +587,7 @@ export class HandoffEngine {
       return;
     }
     if (this.busy) return;
+    this.naturalBreak = null; // an earlier copy may have been waiting; this one switches by itself
     const gen = this.generation;
     for (;;) {
       const c = nextCut(up.cutsFrom, this.active.currentTime, up.mode === "seamless" ? LEAD_S : 5);

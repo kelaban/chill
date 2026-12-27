@@ -200,6 +200,9 @@ try {
   check(/Netflix/.test(await page.textContent("[data-testid=services]")), "no TMDB data for Heat: falls back to the release tags (Netflix)");
 
   console.log("play → fast copy → seamless upgrade");
+  let notices = 0;
+  const sawNotice = () => notices > 0;
+  const noticeWatch = setInterval(() => void page.$("[data-testid=better-waiting]").then((n) => n && notices++, () => {}), 250);
   await page.goto(`${base}/title/949`);
   await page.waitForFunction(() => /Starts in|Ready/.test(document.querySelector("[data-testid=availability]")?.textContent ?? ""), null, { timeout: 20000 });
   check(true, "detail page knows a copy is available");
@@ -235,9 +238,35 @@ try {
   // The 4K demo copy has a 2.5 s lead-in: its clock runs 2.5 s ahead of film time.
   check(inSync(heatCue, 2.5), `subtitles stayed in sync through the switch (cue ${heatCue.film} s at 4K-copy time ${heatCue.now.toFixed(1)} s = film ${(heatCue.now - 2.5).toFixed(1)} s)`);
   check(before !== after && /2160p/.test(after ?? ""), `quality label changed: "${before}" → "${after}"`);
+  check(!sawNotice(), "it switched by itself, so no notice asked for a pause");
+  clearInterval(noticeWatch);
   await page.screenshot({ path: path.join(out, "upgraded.png") });
   await press("Escape");
   await page.waitForTimeout(1000);
+
+  console.log("on the TV: a better copy waits for a pause, and says so");
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, userAgent: "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36" });
+    const tv = await ctx.newPage();
+    await tv.addInitScript(() => localStorage.setItem("chill.profile", "1"));
+    tv.on("pageerror", (e) => errors.push(String(e)));
+    await tv.goto(`${base}/watch/329`);
+    const visible = (want) => tv.waitForFunction((w) => { const n = document.querySelector("[data-testid=better-waiting]"); return (!!n && getComputedStyle(n).opacity === "1") === w; }, want, { timeout: 90000 }).then(() => true, () => false);
+    check(await visible(true), "the notice appears when the better copy is ready");
+    await tv.screenshot({ path: path.join(out, "better-waiting.png") });
+    check(/1080p/.test(await tv.textContent("[data-testid=quality-label]")), "the film is still on the first copy");
+    check(await visible(false), "it goes away by itself after a few seconds");
+    await tv.keyboard.press("ArrowDown"); // the controls, without pausing or skipping
+    check(await visible(true), "it's back with the controls");
+    await tv.keyboard.press("Escape"); // close the subtitle menu
+    await tv.keyboard.press("Enter");
+    await tv.waitForFunction(() => /2160p/.test(document.querySelector("[data-testid=quality-label]")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => {});
+    check(/2160p/.test(await tv.textContent("[data-testid=quality-label]")), "pausing switches to the better copy");
+    await tv.keyboard.press("Enter");
+    await tv.waitForTimeout(1000);
+    check(!(await tv.$("[data-testid=better-waiting]")), "and the notice is gone");
+    await ctx.close();
+  }
 
   console.log("audio a desktop browser can't decode (E-AC3 in MKV)");
   await page.goto(`${base}/watch/496243`);
