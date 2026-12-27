@@ -265,6 +265,9 @@ try {
     await tv.keyboard.press("Enter");
     await tv.waitForTimeout(1000);
     check(!(await tv.$("[data-testid=better-waiting]")), "and the notice is gone");
+    const why = async (kind) => (await (await fetch(`${base}/api/telemetry?kind=${kind}`)).json()).find((r) => r.json.tmdbId === 329)?.json.by;
+    const by = [await why("pause"), await why("resume")];
+    check(by.every((b) => b === "key Enter (13)"), `the record says what paused and resumed it (${by.join(", ")})`);
     await ctx.close();
   }
 

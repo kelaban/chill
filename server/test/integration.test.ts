@@ -272,6 +272,20 @@ describe("audio the browser can't decode (E-AC3 in MKV)", () => {
     expect(row!.json).toMatchObject({ positionS: 3023, audioCodec: "eac3", trail: [[1, "waiting", 3023]] });
     expect(row!.json.reads).toContainEqual(expect.objectContaining({ start: 1000, end: 4999, sent: 4000 }));
   });
+
+  it("logs every kind of stop, with what caused it", async () => {
+    const st = await api<PlayStatus>("GET", `/api/titles/${PARASITE}/play`);
+    const from = logs.length;
+    const variantId = st.stream!.variantId;
+    await api("POST", "/api/telemetry", { kind: "stall", tmdbId: PARASITE, variantId, ms: 2500, aheadAtStopS: 0.1, trail: [[1, "waiting", 5]] });
+    await api("POST", "/api/telemetry", { kind: "pause", tmdbId: PARASITE, variantId, by: "key Enter (13)" });
+    await api("POST", "/api/telemetry", { kind: "resume", tmdbId: PARASITE, variantId, by: "click" });
+    const seen = logs.slice(from).map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(seen).toContainEqual(expect.objectContaining({ level: "warn", msg: "playback stalled", ms: 2500, aheadAtStopS: 0.1, audioCodec: "eac3" }));
+    expect(seen).toContainEqual(expect.objectContaining({ msg: "paused by the viewer", by: "key Enter (13)" }));
+    expect(seen).toContainEqual(expect.objectContaining({ msg: "resumed by the viewer", by: "click" }));
+    expect(seen.some((l) => "trail" in l)).toBe(false); // kept in the database, too long for the log
+  });
 });
 
 describe("the home library is a cache of what's on now", () => {

@@ -21,6 +21,16 @@ import { isEpisode, nextEpisode, searchShows, seasonEpisodes, showDetail, showsH
 
 const hlsCache = new Map<string, { url: string; until: number }>();
 
+/** Every way the player reports the film stopping (or starting again), so the log tells the whole story (D61, D68). */
+const PLAYBACK_STOPS: Record<string, { level: "info" | "warn"; msg: string }> = {
+  freeze: { level: "warn", msg: "playback froze" },
+  "freeze-recovered": { level: "info", msg: "playback recovered" },
+  "self-paused": { level: "warn", msg: "playback paused by itself" },
+  stall: { level: "warn", msg: "playback stalled" },
+  pause: { level: "info", msg: "paused by the viewer" },
+  resume: { level: "info", msg: "resumed by the viewer" },
+};
+
 const int = (s: string | undefined, d: number) => {
   const n = Number(s);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : d;
@@ -321,12 +331,13 @@ export function createApp(ctx: Ctx) {
   // ---- telemetry from the TV
   app.post("/api/telemetry", async (c) => {
     const body = await c.req.json<{ kind: string; variantId?: string; reads?: unknown } & Partial<HandoffTelemetry>>();
-    if (body.kind === "freeze" || body.kind === "self-paused") {
+    const stop = PLAYBACK_STOPS[body.kind];
+    if (stop) {
       const v = body.variantId ? variant(ctx, body.variantId) : null;
       body.reads = body.variantId ? reads.recent(body.variantId) : [];
       Object.assign(body, { label: v?.label, videoCodec: v?.video_codec, audioCodec: v?.audio_codec, location: v?.location });
       const { trail: _trail, ...brief } = body as Record<string, unknown>;
-      log.warn(body.kind === "freeze" ? "playback froze" : "playback paused by itself", brief);
+      log[stop.level](stop.msg, brief);
     }
     ctx.db.prepare("INSERT INTO telemetry (kind, json, at) VALUES (?, ?, ?)").run(String(body.kind ?? "event").slice(0, 40), JSON.stringify(body).slice(0, 10_000), ctx.clock.now());
     return c.json({ ok: true });

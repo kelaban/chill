@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, fmtTime, img, progress, reachable, record, telemetry } from "../api";
 import { FreezeWatch, JUMP_S, type FreezeVerdict } from "../player/freeze";
+import { StallWatch, type Stall } from "../player/stalls";
 import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
 import { isBack, isWebOs, KEY } from "../keys";
@@ -205,6 +206,18 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     [tmdbId],
   );
 
+  /** Play or pause because someone asked, and note what asked: a key, or a click. */
+  const press = useCallback(
+    (act: "toggle" | "play" | "pause", by: string) => {
+      const e = engine.current;
+      if (!e) return;
+      const { trail: _trail, ...was } = e.snapshot();
+      e[act]();
+      void record({ kind: e.wantsPlay ? "resume" : "pause", tmdbId, by, ...was });
+    },
+    [tmdbId],
+  );
+
   const poke = useCallback(() => {
     setOsd(true);
     if (osdTimer.current) clearTimeout(osdTimer.current);
@@ -348,9 +361,13 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         handling = false;
       }
     };
+    const stalls = new StallWatch();
+    const recordStall = (s: Stall | null) => s && void record({ kind: "stall", tmdbId, ...e.snapshot(), ...s });
     const freezeTimer = setInterval(() => {
+      const sample = { nowMs: performance.now(), positionS: e.now(), bufferedEndS: e.bufferedEndS, shouldMove: e.shouldMove };
+      recordStall(stalls.tick(sample)); // every stop, also the ones too short to act on
       if (handling) return;
-      const v = watch.tick({ nowMs: performance.now(), positionS: e.now(), bufferedEndS: e.bufferedEndS, shouldMove: e.shouldMove });
+      const v = watch.tick(sample);
       if (v?.type === "froze") void onFreeze(v);
       else if (v?.type === "recovered") void record({ kind: "freeze-recovered", tmdbId, variantId: e.variantId, step: v.step, afterMs: v.afterMs, positionS: e.now() });
       if (noted && watch.isMoving) (noted = false), setNote(null);
@@ -370,6 +387,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       clearInterval(hb);
       clearInterval(silenceCheck);
       clearInterval(freezeTimer);
+      recordStall(stalls.close(performance.now()));
       report("stop");
       e.destroy();
       engine.current = null;
@@ -386,6 +404,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       const e = engine.current;
       if (!e) return;
       poke();
+      const key = `key ${k.key} (${k.keyCode})${k.repeat ? " held" : ""}`;
       const un = upNextRef.current;
       if (un) {
         // "Up next" card: OK plays it now, Back leaves.
@@ -417,9 +436,9 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
       else if (isBack(k) || k.keyCode === KEY.STOP) {
         k.preventDefault();
         onExit();
-      } else if (k.key === "Enter" || k.key === " " || k.keyCode === KEY.PLAY_PAUSE) e.toggle();
-      else if (k.keyCode === KEY.PLAY) e.play();
-      else if (k.keyCode === KEY.PAUSE) e.pause();
+      } else if (k.key === "Enter" || k.key === " " || k.keyCode === KEY.PLAY_PAUSE) press("toggle", key);
+      else if (k.keyCode === KEY.PLAY) press("play", key);
+      else if (k.keyCode === KEY.PAUSE) press("pause", key);
       else if (k.key === "ArrowRight") nudge(1, 10);
       else if (k.key === "ArrowLeft") nudge(-1, 10);
       else if (k.keyCode === KEY.FF) nudge(1, 60);
@@ -430,7 +449,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onExit, poke, report]);
+  }, [onExit, poke, press, report]);
 
   /** One remote press while scrubbing: steps grow when held (10 s, then 30 s, then 60 s). */
   function nudge(dir: 1 | -1, base: number) {
@@ -490,7 +509,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   }
 
   return (
-    <div className="fixed inset-0 bg-black" onMouseMove={poke} onClick={() => engine.current?.toggle()} data-testid="player">
+    <div className="fixed inset-0 bg-black" onMouseMove={poke} onClick={() => press("toggle", "click")} data-testid="player">
       <div ref={box} className="absolute inset-0" />
       <div data-testid="osd" className={`pointer-events-none absolute inset-0 z-10 transition-opacity duration-300 ${osd || !playing ? "opacity-100" : "opacity-0"}`}>
         <div className="absolute inset-x-0 top-0 bg-gradient-to-b from-black/80 to-transparent px-16 pb-16 pt-10">
