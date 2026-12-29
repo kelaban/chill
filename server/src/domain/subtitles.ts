@@ -47,7 +47,13 @@ export function normalizeLang(s: string | null | undefined): string | null {
 
 export function langName(code: string | null): string {
   if (!code) return "Unknown";
-  return LANGS.find(([c]) => c === code)?.[1] ?? code.toUpperCase();
+  const known = LANGS.find(([c]) => c === code)?.[1];
+  if (known) return known;
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(code) ?? code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
 }
 
 export interface NameFacts {
@@ -152,10 +158,12 @@ export interface TrackFacts {
   sdh: boolean;
   /** Lower is better when otherwise equal (e.g. sidecar before embedded). */
   rank?: number;
+  /** The file's own name, when it has one. */
+  name?: string | null;
 }
 
 /** A remembered choice for this title: a language (with flags) or explicitly off. */
-export type Remembered = { language: string | null; forced: boolean; sdh: boolean } | null;
+export type Remembered = { language: string | null; forced: boolean; sdh: boolean; name?: string | null } | null;
 
 export interface PickContext {
   /** The film's original language (ISO 639-1), when known. */
@@ -182,7 +190,10 @@ function best(tracks: TrackFacts[], language: string, forced: boolean, sdh?: boo
 export function pickSubtitle(tracks: TrackFacts[], ctx: PickContext): TrackFacts | null {
   if (ctx.remembered !== undefined) {
     const r = ctx.remembered;
-    if (!r || !r.language) return null;
+    if (!r || !(r.language || r.name)) return null;
+    const same = r.name ? tracks.find((t) => t.name === r.name && t.language === r.language && t.forced === r.forced && t.sdh === r.sdh) : undefined;
+    if (same) return same;
+    if (!r.language) return null;
     return best(tracks, r.language, r.forced, r.sdh) ?? best(tracks, r.language, false, r.sdh) ?? null;
   }
   const foreign = !!ctx.originalLanguage && ctx.originalLanguage !== ctx.preferred;
@@ -197,4 +208,40 @@ export function matchTrack<T extends TrackFacts>(current: Pick<TrackFacts, "lang
     candidates.find((t) => t.language === current.language && t.forced === current.forced) ??
     null
   );
+}
+
+// ---------------------------------------------------------------- the list
+
+/** Where a subtitle came from, in words. `origin` is put.io's `source`: folder, mkv, opensubtitles. */
+export function originLabel(origin: string | null): string | null {
+  if (origin === "mkv") return "Inside the film file";
+  if (origin === "folder") return "Came with the film";
+  return origin === "opensubtitles" ? "OpenSubtitles" : null;
+}
+
+/** Does a subtitle file's name mention the copy's release group? Then it was most likely timed for it. */
+export function namesGroup(name: string | null, group: string | null | undefined): boolean {
+  if (!name || !group) return false;
+  return name.toLowerCase().split(/[^a-z0-9]+/).includes(group.toLowerCase());
+}
+
+/**
+ * The order to show tracks in, given likeliest first: one of each kind (English,
+ * English SDH, …), the household's language first, then the film's own, then the
+ * rest by name; after those, the other versions of each, numbered from 2.
+ */
+export function listSubtitles<T extends { language: string | null; label: string }>(tracks: T[], languages: (string | null)[]): (T & { alternative: boolean })[] {
+  const count = new Map<string, number>();
+  const numbered = tracks.map((t) => {
+    const kind = `${t.language} ${t.label}`;
+    const n = (count.get(kind) ?? 0) + 1;
+    count.set(kind, n);
+    return { ...t, label: n > 1 ? `${t.label} ${n}` : t.label, alternative: n > 1, base: t.label, n };
+  });
+  const place = (l: string | null) => {
+    const i = l ? languages.indexOf(l) : -1;
+    return i >= 0 ? i : l ? languages.length : languages.length + 1;
+  };
+  numbered.sort((a, b) => Number(a.alternative) - Number(b.alternative) || place(a.language) - place(b.language) || a.base.localeCompare(b.base) || a.n - b.n);
+  return numbered.map(({ base: _b, n: _n, ...t }) => t as unknown as T & { alternative: boolean });
 }

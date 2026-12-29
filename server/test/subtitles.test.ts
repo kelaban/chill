@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { factsFromName, matchTrack, normalizeLang, parseCues, pickSubtitle, toVtt, type TrackFacts } from "../src/domain/subtitles.js";
+import { factsFromName, matchTrack, normalizeLang, parseCues, pickSubtitle, toVtt, type TrackFacts, listSubtitles, namesGroup } from "../src/domain/subtitles.js";
 
 describe("languages", () => {
   it.each([
@@ -77,5 +77,26 @@ describe("pickSubtitle", () => {
     expect(matchTrack({ language: "en", forced: false, sdh: true }, tracks)?.id).toBe("en-sdh");
     expect(matchTrack({ language: "en", forced: false, sdh: true }, [t("x", "en")])?.id).toBe("x");
     expect(matchTrack({ language: "fr", forced: false, sdh: false }, tracks)).toBeNull();
+  });
+});
+
+describe("the list a viewer sees (D74)", () => {
+  const t = (id: string, language: string | null, label: string) => ({ id, language, label });
+  it("one of each kind first, the household's and the film's languages leading, then numbered alternatives", () => {
+    const list = listSubtitles([t("a", "en", "English"), t("b", "fr", "French"), t("c", "en", "English"), t("d", "en", "English SDH"), t("e", "ko", "Korean"), t("f", null, "Unknown"), t("g", "en", "English"), t("h", "ar", "Arabic")], ["en", "ko"]);
+    expect(list.map((x) => [x.id, x.label, x.alternative])).toEqual([
+      ["a", "English", false], ["d", "English SDH", false], ["e", "Korean", false], ["h", "Arabic", false], ["b", "French", false], ["f", "Unknown", false],
+      ["c", "English 2", true], ["g", "English 3", true],
+    ]);
+  });
+  it("the very file chosen comes back, else its kind", () => {
+    const f = (id: string, name: string | null, rank: number): TrackFacts => ({ id, language: "en", forced: false, sdh: false, name, rank });
+    const pick = (name: string | null) => pickSubtitle([f("1", "A.srt", 0), f("2", "B.srt", 1)], { originalLanguage: "en", preferred: "en", remembered: { language: "en", forced: false, sdh: false, name } })?.id;
+    expect([pick("B.srt"), pick("gone.srt"), pick(null)]).toEqual(["2", "1", "1"]);
+  });
+  it("spots the copy's release group as a whole word", () => {
+    expect(namesGroup("Film.2026.1080p.WEB-NTb.srt", "NTb")).toBe(true);
+    expect(namesGroup("Film.2026.antbear.srt", "NTb")).toBe(false);
+    expect(namesGroup(null, "NTb")).toBe(false);
   });
 });

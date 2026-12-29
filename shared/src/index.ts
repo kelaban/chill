@@ -175,9 +175,22 @@ export interface StreamInfo {
    * `audioCodec` and `audioChannels` are the right track's.
    */
   needsAudioPick: boolean;
+  /** The file's audio tracks, in order; empty while they aren't known yet. */
+  audioTracks: AudioTrackDto[];
   subtitles: SubtitleTrack[];
   /** The track to start with for this profile, or null for none. */
   subtitleId: string | null;
+}
+
+export interface AudioTrackDto {
+  /** Its place among the file's audio tracks. */
+  index: number;
+  /** "English", "Russian · Commentary", or "Unknown language". */
+  label: string;
+  codec: string | null;
+  channels: number | null;
+  /** The one that plays. */
+  current: boolean;
 }
 
 export interface SubtitleTrack {
@@ -185,6 +198,12 @@ export interface SubtitleTrack {
   /** ISO 639-1, or null if unknown. */
   language: string | null;
   label: string;
+  /** The file's or track's own name, when it has one: tells apart files that are otherwise alike. */
+  name: string | null;
+  /** Where it came from: "Inside the film file", "OpenSubtitles", … */
+  origin: string | null;
+  /** Another version of one listed before it (same language and kind). */
+  alternative: boolean;
   forced: boolean;
   sdh: boolean;
   /** Seconds the viewer moved it by hand (positive = later); the player adds it. */

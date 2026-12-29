@@ -127,6 +127,17 @@ describe("running out of cuts", () => {
     expect(asked).toHaveLength(1);
   });
 
+  it("a new audio track restarts the copy where it is, and drops the upgrade described with the old one", async () => {
+    const { e, waiting, video } = await playing(1200);
+    void e.upgrade(ready());
+    video.playTo(1210);
+    const done = e.changeAudio({ ...stream("fast"), needsAudioPick: true });
+    await vi.advanceTimersByTimeAsync(50);
+    await done;
+    expect([e.now(), e.current?.needsAudioPick, e.wantsPlay]).toEqual([1210, true, true]);
+    expect(waiting.at(-1)).toBe(false);
+  });
+
   it("plans again after a skip while it was waiting for a cut", async () => {
     const { e, asked, video } = await playing(1200);
     void e.upgrade(ready({ mode: "seamless", cutsFrom: [1250] }));

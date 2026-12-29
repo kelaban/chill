@@ -1,5 +1,5 @@
 import type {
-  Availability, EpisodeItem, HomeResponse, PlayStatus, Profile, QueueItem, Row, ShowDetail, StorageReport, TitleDetail, PersonDetail, PersonSummary, TitleSummary, TrickplayManifest, UpgradeReady,
+  Availability, EpisodeItem, HomeResponse, PlayStatus, Profile, QueueItem, Row, ShowDetail, StorageReport, TitleDetail, PersonDetail, PersonSummary, StreamInfo, TitleSummary, TrickplayManifest, UpgradeReady,
 } from "@chill/shared";
 
 export function profileId(): number {
@@ -61,7 +61,9 @@ export const api = {
   myList: () => req<number[]>("GET", "/api/my-list"),
   addToList: (id: number) => req("POST", `/api/my-list/${id}`),
   nudgeSubtitle: (id: string, nudgeS: number) => req<{ ids: string[] }>("POST", `/api/subtitles/${encodeURIComponent(id)}/nudge`, { nudgeS }),
-  setSubtitle: (id: number, choice: { language: string | null; forced?: boolean; sdh?: boolean }) => req("POST", `/api/titles/${id}/subtitle`, choice),
+  setSubtitle: (id: number, choice: { language: string | null; forced?: boolean; sdh?: boolean; name?: string | null }) => req("POST", `/api/titles/${id}/subtitle`, choice),
+  /** Play another audio track of this copy, for good; answers with the copy as it now plays. */
+  setAudio: (id: number, variantId: string, index: number) => req<StreamInfo>("POST", `/api/titles/${id}/audio`, { variantId, index }),
   removeFromList: (id: number) => req("DELETE", `/api/my-list/${id}`),
   storage: () => req<StorageReport>("GET", "/api/storage"),
   shows: () => req<{ rows: Row[] }>("GET", "/api/shows"),

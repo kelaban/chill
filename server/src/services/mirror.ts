@@ -3,7 +3,7 @@ import path from "node:path";
 import { newId, type Ctx } from "../context.js";
 import { episodeLibraryPath, libraryPath, uniquePath } from "../domain/naming.js";
 import { episodeRow, isEpisode } from "./shows.js";
-import { planAudio, remuxProblem, type AudioTrack } from "../domain/audio.js";
+import { isUnmistakable, planAudio, remuxProblem, type AudioTrack } from "../domain/audio.js";
 import { fileFacts, probe, remuxAudioFirst } from "../media/ffmpeg.js";
 import { log } from "../log.js";
 import { betterCopy, queueUpgradeIfPlaying, supersedeLower } from "./acquirer.js";
@@ -100,9 +100,11 @@ export function registerMirrorJobs(ctx: Ctx) {
       throw new Error(`mirror verify failed: duration ${p.durationS} vs ${ref}`);
     }
 
-    const wanted = wantedAudio(ctx, v.tmdb_id);
+    const wanted = wantedAudio(ctx, v);
     const audio = planAudio(p.audio, wanted);
-    if (audio.reorder && audio.track) {
+    // A track picked by hand that looks just like another is found by its place: leave the order alone.
+    const movable = !wanted.choice || (audio.track && isUnmistakable(p.audio ?? [], audio.track));
+    if (audio.reorder && audio.track && movable) {
       job.progress({ title: t?.title ?? null, detail: "Putting the right language first", percent: 100 });
       if (await putAudioFirst(ctx, v, partial, audio.track)) p = await probe(partial);
     }

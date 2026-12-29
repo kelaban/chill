@@ -41,6 +41,10 @@ export interface SubChoice {
   language: string | null;
   forced: boolean;
   sdh: boolean;
+  /** The very file, when it has a name. */
+  name?: string | null;
+  /** It isn't the first of its kind: another file of that kind won't do. */
+  alternative?: boolean;
 }
 
 /** A track plus the map from its copy's timeline to the playing copy's: t' = scale·t + shift. */
@@ -50,14 +54,18 @@ interface ActiveSub {
   shift: number;
 }
 
-/** Pure: the track on another copy equivalent to `choice` (same language and flags, then same language). */
+/** Pure: the track on another copy equivalent to `choice` (same file, then same language and flags, then same language). */
 export function matchSub(choice: SubChoice, tracks: SubtitleTrack[]): SubtitleTrack | null {
   return (
+    sameSub(choice, tracks) ??
     tracks.find((t) => t.language === choice.language && t.forced === choice.forced && t.sdh === choice.sdh) ??
     tracks.find((t) => t.language === choice.language && t.forced === choice.forced) ??
     null
   );
 }
+
+const sameSub = (choice: SubChoice, tracks: SubtitleTrack[]): SubtitleTrack | undefined =>
+  choice.name ? tracks.find((t) => t.name === choice.name && t.language === choice.language && t.forced === choice.forced && t.sdh === choice.sdh) : undefined;
 
 /** Pure: the subtitle URL for an element whose clock is `offset` seconds behind film time. */
 export function subtitleUrl(sub: ActiveSub, offset: number): string {
@@ -325,7 +333,7 @@ export class HandoffEngine {
 
   /** Show `track` (one of the current copy's tracks), or none. Remembered across copy switches. */
   setSubtitle(track: SubtitleTrack | null) {
-    this.choice = track ? { language: track.language, forced: track.forced, sdh: track.sdh } : null;
+    this.choice = track ? { language: track.language, forced: track.forced, sdh: track.sdh, name: track.name, alternative: track.alternative } : null;
     this.sub = track ? { track, scale: 1, shift: track.nudgeS } : null;
     this.applySubtitle(this.active, this.sub, this.offset);
     this.ev.onSubtitle?.(this.sub?.track ?? null);
@@ -358,7 +366,9 @@ export class HandoffEngine {
   /** The subtitle to use on `stream`: its own matching track, else the current one mapped through the switch's alignment. */
   private subFor(stream: StreamInfo, up?: UpgradeReady): ActiveSub | null {
     if (!this.choice) return null;
-    const own = matchSub(this.choice, stream.subtitles ?? []);
+    // Picked over the usual one, and this copy lacks it: keep showing it, re-timed, rather than the one passed over.
+    const carry = !!up && !!this.sub && !!this.choice.alternative && !sameSub(this.choice, stream.subtitles ?? []);
+    const own = carry ? null : matchSub(this.choice, stream.subtitles ?? []);
     if (own) {
       const nudgeS = this.nudges.get(own.id) ?? own.nudgeS;
       return { track: { ...own, nudgeS }, scale: 1, shift: nudgeS };
@@ -523,6 +533,13 @@ export class HandoffEngine {
     const at = this.now();
     const playing = !this.active.paused;
     await this.loadCompat(this.stream, at, playing);
+  }
+
+  /** Same copy, same moment, with the audio track picked by hand: `stream` is the copy as it now plays. */
+  async changeAudio(stream: StreamInfo): Promise<void> {
+    if (stream.variantId !== this.variantId || this.swap) return;
+    this.pending = this.naturalBreak = null; // described with the old track: ask again
+    await this.load(stream, this.now(), this.wanted);
   }
 
   /** Last resort: put.io's HLS (converted by put.io) at the current moment. */

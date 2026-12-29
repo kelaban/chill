@@ -298,11 +298,65 @@ try {
   check(Math.abs(cueIs - cueWas - 0.6) < 0.01 && /\+0\.6 s/.test(await page.textContent("[data-testid=subtitle-nudge]")), `subtitles move later with the remote (+${(cueIs - cueWas).toFixed(1)} s)`);
   const saved = await savedNudge;
   check(saved.ok && saved.sent === 0.6 && saved.ids.length > 0, `the server saved the timing (${saved.sent} s)`);
-  await press("ArrowUp"); // from English to Off
+  // put.io lists five English files for this one: one of each kind, and the rest folded away.
+  const subRows = () => page.$$eval("[data-testid=subtitle-menu] [data-testid^=subtitle-option], [data-testid=subtitle-more]", (xs) => xs.map((x) => x.firstElementChild.firstElementChild.textContent));
+  check((await subRows()).join() === "Off,English,English SDH,Spanish,Other versions (3)", `the subtitle menu is short (${(await subRows()).join(", ")})`);
+  await page.screenshot({ path: path.join(out, "subtitle-menu.png") });
+  await press("ArrowDown", 3);
+  await press("Enter"); // Other versions
+  check((await subRows()).slice(-3).join() === "English 2,English 3,English 4" && /WEB-DL-FAKE/.test(await page.textContent("[data-testid=subtitle-menu]")), "the others unfold, numbered, with their file names");
+  await page.screenshot({ path: path.join(out, "subtitle-menu-all.png") });
+  // More rows than fit: the menu stays on screen and the list follows the remote, wherever the pointer rests.
+  await page.setViewportSize({ width: 1920, height: 600 });
+  const box = await page.locator("[data-testid=subtitle-menu]").boundingBox();
+  await page.mouse.move(box.x + 200, box.y + 150);
+  await page.waitForTimeout(200);
+  const inList = () => page.evaluate(() => {
+    const row = document.querySelector("[data-testid=subtitle-menu] .bg-white.text-black");
+    const [r, l, m] = [row, row.parentElement, document.querySelector("[data-testid=subtitle-menu]")].map((x) => x.getBoundingClientRect());
+    return { label: row.firstElementChild.firstElementChild.textContent, overflows: row.parentElement.scrollHeight > row.parentElement.clientHeight + 20, seen: r.top >= l.top - 1 && r.bottom <= l.bottom + 1 && m.top >= 0 && m.bottom <= innerHeight };
+  });
+  const walked = [];
+  for (let i = 0; i < 7; i++) {
+    await press("ArrowDown");
+    await page.waitForTimeout(100);
+    walked.push(await inList());
+  }
+  check(walked[0].overflows && walked.every((w) => w.seen) && new Set(walked.map((w) => w.label)).size === 7, `a list too long for the screen scrolls with the remote (${walked.map((w) => w.label).join(", ")})`);
+  await page.screenshot({ path: path.join(out, "subtitle-menu-scroll.png") });
+  await page.mouse.wheel(0, 2000);
+  await page.waitForTimeout(300);
+  check(await page.evaluate(() => { const l = document.querySelector("[data-testid=subtitle-menu] .overflow-y-auto"); return l.scrollTop + l.clientHeight >= l.scrollHeight - 2; }), "and with the wheel");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.mouse.move(100, 500);
+  while ((await inList()).label !== "English 3") await press("ArrowDown");
+  await press("Enter");
+  cue = await cueSync();
+  check(/^OS3 /.test(cue.text) && (await page.textContent("[data-testid=subtitle-label]")) === "Subtitles: English 3", `another version can be picked (${cue.text})`);
+  await press("ArrowDown"); // opens on English 3, listed after Off, English, SDH and Spanish
+  await press("ArrowUp", 4);
   await press("Enter");
   await page.waitForTimeout(500);
   const offNow = await page.evaluate(() => ({ showing: Array.from(window.__chillEngine.active.textTracks).filter((x) => x.mode !== "disabled").length + (document.querySelector("[data-testid=subtitle-text]") ? 1 : 0), label: document.querySelector("[data-testid=subtitle-label]")?.textContent }));
   check(offNow.showing === 0 && offNow.label === "Subtitles: Off", "the menu turns subtitles off with the remote");
+  // The audio menu: Korean plays, there's an English dub.
+  const audioWas = await page.evaluate(() => window.__chillEngine.now());
+  await press("ArrowUp");
+  await page.waitForSelector("[data-testid=audio-menu]");
+  check(/Korean.*✓.*English/.test(await page.textContent("[data-testid=audio-menu]")), "Up lists the audio tracks, with the one playing marked");
+  await page.screenshot({ path: path.join(out, "audio-menu.png") });
+  await press("ArrowDown");
+  await press("Enter");
+  await page.waitForFunction((t) => { const e = window.__chillEngine; return /English/.test(document.querySelector("[data-testid=audio-button]").textContent) && !e.active.paused && e.now() > t + 1 && e.active.webkitAudioDecodedByteCount > 0; }, audioWas, { timeout: 20000 }).catch(() => {});
+  const audioNow = await page.evaluate(() => ({ at: window.__chillEngine.now(), label: document.querySelector("[data-testid=audio-button]").textContent, bytes: window.__chillEngine.active.webkitAudioDecodedByteCount }));
+  check(audioNow.label === "Audio: English" && audioNow.bytes > 0 && audioNow.at > audioWas && audioNow.at < audioWas + 15, `English plays from the same moment (${audioWas.toFixed(1)} s → ${audioNow.at.toFixed(1)} s)`);
+  check(/^Audio: English/.test(`Audio: ${(await (await fetch(`${base}/api/titles/496243/play`)).json()).stream.audioTracks.find((t) => t.current).label}`), "and is remembered for the film");
+  await page.mouse.move(900, 500);
+  await page.click("[data-testid=audio-button]");
+  check(!!(await page.$("[data-testid=audio-menu]")), "the menus open with a click or tap too");
+  await page.click("[data-testid=audio-option-0]");
+  await page.waitForFunction(() => /Korean/.test(document.querySelector("[data-testid=audio-button]").textContent) && window.__chillEngine.active.currentTime > 0.5, null, { timeout: 20000 }).catch(() => {});
+  check(/Korean/.test(await page.textContent("[data-testid=audio-button]")), "and back to Korean");
   check(/Stereo · converted/.test((await page.textContent("[data-testid=audio-label]")) ?? ""), "audio line says it's converted for this device");
   check(afterSeek > aud.now + 8, `seeking works on the compat stream (${aud.now.toFixed(1)} s → ${afterSeek.toFixed(1)} s)`);
   await press("Escape");

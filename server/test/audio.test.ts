@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audioLang, isCommentary, pickAudio, planAudio, remuxOrder, remuxProblem, type AudioTrack, type FileFacts, type StreamFacts } from "../src/domain/audio.js";
+import { audioChoice, audioLang, isCommentary, isUnmistakable, pickAudio, planAudio, remuxOrder, remuxProblem, type AudioTrack, type FileFacts, type StreamFacts } from "../src/domain/audio.js";
 
 /** "ita*" = tagged ita and default; "eng#" = an English commentary; "?" = untagged. */
 const tracks = (...xs: string[]): AudioTrack[] =>
@@ -49,6 +49,30 @@ describe("which audio track plays (D70)", () => {
   it.each([["Commentary with the director", true], ["Commento del regista", true], ["Audio Description", true], ["English AD", true], ["Isolated Score", true], ["English DDP 5.1 Atmos", false], ["Dolby Digital", false], ["Bad quality ad", false], [null, false]])("title %s → commentary %s", (t, yes) =>
     expect(isCommentary(t)).toBe(yes));
   it("believes the file's own flags too", () => expect([isCommentary(null, { comment: 1 }), isCommentary(null, { visual_impaired: 1 }), isCommentary(null, { default: 1 })]).toEqual([true, true, false]));
+});
+
+describe("a track picked by hand (D73)", () => {
+  /** Pick track `i` of `on`, then ask what plays from `copy`. */
+  const picked = (on: string[], i: number, copy: string[], sameRelease: boolean, original = "en") => {
+    const p = planAudio(tracks(...copy), { ...want(original), choice: { track: audioChoice(tracks(...on), i)!, sameRelease } });
+    return [p.track?.index ?? null, p.reorder];
+  };
+  it("wins over the automatic pick, commentary included", () => {
+    expect(picked(["rus*", "eng"], 0, ["rus*", "eng"], true)).toEqual([0, false]);
+    expect(picked(["eng*", "eng#"], 1, ["eng*", "eng#"], false)).toEqual([1, true]);
+  });
+  it("rescues an untagged file, by the track's place", () => expect(picked(["?*", "?"], 1, ["?*", "?"], true)).toEqual([1, true]));
+  it("finds the track again where the copy home put it", () => expect(picked(["rus*", "ger", "eng"], 1, ["eng*", "rus", "ger"], true)).toEqual([2, true]));
+  it("on another release: the same language, or the automatic pick when it has none", () => {
+    expect(picked(["rus*", "eng"], 1, ["eng", "rus*"], false)).toEqual([0, true]);
+    expect(picked(["eng*", "ger"], 1, ["ita*", "eng"], false)).toEqual([1, true]);
+    expect(picked(["?*", "?"], 1, ["eng*", "?"], false)).toEqual([0, false]); // an untagged track says nothing about another file
+  });
+  it("knows when a track can't be told from another", () => {
+    const xs = tracks("rus*", "?", "?");
+    expect(xs.map((t) => isUnmistakable(xs, t))).toEqual([true, false, false]);
+    expect(audioChoice(xs, 9)).toBeNull();
+  });
 });
 
 describe("checking a rewritten file before it replaces the original", () => {

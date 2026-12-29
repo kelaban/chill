@@ -205,6 +205,12 @@ When the file wouldn't start with it by itself:
   the original (streams, HDR and Dolby Vision data, subtitle order, duration, size);
   any difference keeps the untouched file, which then plays converted.
 
+The viewer can overrule it: ↑ in the player (or a click on "Audio: …") lists the
+copy's tracks. The pick is saved per film for the household (`audio_choice`) and
+`planAudio` puts it before everything else, so all of the above follows it: that very
+track on the same release, its language on another (DECISIONS D73). The player reloads
+the copy where it is; one already at home isn't rewritten, but plays converted.
+
 Alignment and subtitle sync listen to the chosen track too. Copies measured before
 tracks were recorded are measured again: at boot (home) or when opened (put.io).
 
@@ -216,11 +222,16 @@ MKV); a home copy lists its Plex-style sidecars plus text tracks inside the file
 (ffprobe). Copying home saves put.io's English and original-language subtitles
 as sidecars first. Text is served as WebVTT from `/api/subtitles/:id.vtt`,
 cached raw on disk, with `?scale=&shift=` mapping it onto another timeline. The
-player keeps the viewer's *choice* (language + forced/SDH), not a track: after a
-switch it uses the new copy's matching track, or maps the old one through the
-alignment (`scale = a`, `shift = b`); on the compat stream it shifts by the
+player keeps the viewer's *choice* (language + forced/SDH, and the file's name), not a
+track: after a switch it uses the new copy's matching track, or maps the old one through
+the alignment (`scale = a`, `shift = b`); on the compat stream it shifts by the
 offset. It draws the cues itself, above the controls. Defaults and memory per
 profile per title: `domain/subtitles.ts` → `pickSubtitle`.
+
+put.io can list ten files in one language. `listSubtitles` puts one of each kind
+(language, forced, SDH) first and numbers the rest, which the menu folds under "Other
+versions"; each row says where the file came from and its name (DECISIONS D74). Saved
+home, a file gets a Plex-style name; `sidecar_origin` keeps the original one.
 
 ### TV shows
 

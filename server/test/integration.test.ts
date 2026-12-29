@@ -352,7 +352,15 @@ describe("subtitles", () => {
     await api("POST", `/api/titles/${PARASITE}/play`);
     await advance(10_000);
     const s = await stream(PARASITE);
-    expect(s.subtitles.map((t) => t.language).sort()).toEqual(["en", "es"]);
+    // Six files, five of them English: one of each kind first, then the rest, each saying what it is (D74).
+    expect(s.subtitles.map((t) => [t.label, t.origin, t.name?.replace(/^496243\.[^.]+/, "copy") ?? null, t.alternative])).toEqual([
+      ["English", "Came with the film", "copy.en.srt", false],
+      ["English SDH", "OpenSubtitles", "Parasite.2019.WEB-DL.SDH.srt", false],
+      ["Spanish", "Came with the film", "copy.es.srt", false],
+      ["English 2", "Inside the film file", "English", true],
+      ["English 3", "OpenSubtitles", "Parasite.2019.1080p.WEB-DL-FAKE.srt", true], // this copy's own release group
+      ["English 4", "OpenSubtitles", "Parasite.2019.BluRay.x264-OTHER.srt", true],
+    ]);
     const en = s.subtitles.find((t) => t.language === "en")!;
     expect(s.subtitleId).toBe(en.id);
     const vtt = await (await fetch(base + en.url)).text();
@@ -427,6 +435,24 @@ describe("subtitles", () => {
     expect(fs.existsSync(path.join(ctx.cfg.libraryDir, v.local_path.replace(/\.mp4$/, ".en.srt")))).toBe(false);
     expect(ctx.db.prepare("SELECT COUNT(*) FROM subtitles WHERE variant_id = ?").pluck().get(v.id)).toBe(0);
     expect(fs.existsSync(path.join(ctx.cfg.cacheDir, "trickplay", v.id))).toBe(false); // its scrub previews too
+  });
+
+  it("remembers the very file chosen, also on the copy home", async () => {
+    // From scratch, to choose while it plays from put.io (a copy at home has only the likeliest few).
+    for (const id of ctx.db.prepare("SELECT id FROM variants WHERE tmdb_id = ?").pluck().all(PARASITE)) await api("POST", `/api/variants/${id}/evict`);
+    await api("POST", `/api/titles/${PARASITE}/play`);
+    for (let i = 0; i < 20 && !(await stream(PARASITE)); i++) await advance(500);
+    const pick = (await stream(PARASITE)).subtitles.find((t) => t.name?.includes("OTHER"))!;
+    await api("POST", `/api/titles/${PARASITE}/subtitle`, { language: "en", name: pick.name });
+    expect((await stream(PARASITE)).subtitleId).toBe(pick.id);
+    await advance(40_000);
+    const s = await stream(PARASITE);
+    expect(s.label).toContain("Home");
+    const home = s.subtitles.find((t) => t.id === s.subtitleId)!;
+    expect(home).toMatchObject({ name: pick.name, origin: "OpenSubtitles" });
+    expect(await (await fetch(base + home.url)).text()).toContain("OS1 [EN] Line 1");
+    expect(s.subtitles.filter((t) => t.label.startsWith("English") && !t.sdh)).toHaveLength(4); // the three likeliest, and the one picked
+    await api("POST", `/api/titles/${PARASITE}/subtitle`, { language: null });
   });
 });
 
@@ -821,6 +847,38 @@ describe("a release that starts in the wrong language (D70)", () => {
     expect((await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream).toMatchObject({ variantId: home.id, needsAudioPick: false });
     expect(fs.readdirSync(path.join(ctx.cfg.libraryDir, ".partial"))).toEqual([]);
   });
+
+  it("a track picked by hand plays at once, and is the one put first at home (D73)", async () => {
+    const ID = 545611;
+    serveDubbed(ID, ["1080hdr"]);
+    const get = async () => (await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream!;
+    const pick = (variantId: string, index: number) => api<NonNullable<PlayStatus["stream"]>>("POST", `/api/titles/${ID}/audio`, { variantId, index });
+    const heard = async (id: string) => likeTheFilm(base + (await api<{ url: string }>("GET", `/api/stream/${id}/compat-start?t=0`)).url, null);
+    // No room at home yet: the choice is made while it plays from put.io.
+    ctx.db.prepare("INSERT INTO settings (key, value_json) VALUES ('budgets', ?)").run(JSON.stringify({ local: { budgetBytes: 1e9 } }));
+    await api("POST", `/api/titles/${ID}/play`);
+    for (let i = 0; i < 40 && !(await get()); i++) await advance(500);
+    const s = await get();
+    expect(s.label).toContain("put.io");
+    expect(s.audioTracks.map((t) => [t.label, t.codec, t.current])).toEqual([["Italian", "ac3", false], ["English", "aac", true], ["English · Commentary", "aac", false]]);
+    expect(await pick(s.variantId, 0)).toMatchObject({ needsAudioPick: false, audioCodec: "ac3" }); // it's what the file starts with
+    expect(await heard(s.variantId)).toBeLessThan(0.3);
+    expect(await pick(s.variantId, 2)).toMatchObject({ needsAudioPick: true });
+    const bad = await fetch(`${base}/api/titles/${ID}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ variantId: s.variantId, index: 7 }) });
+    expect(bad.status).toBe(404);
+
+    ctx.db.prepare("DELETE FROM settings WHERE key = 'budgets'").run();
+    await advance(90_000);
+    const h = await get();
+    expect(h.label).toContain("Home");
+    expect(h).toMatchObject({ needsAudioPick: false });
+    expect(h.audioTracks.map((t) => [t.label, t.current])).toEqual([["English · Commentary", true], ["Italian", false], ["English", false]]);
+    // Changing one's mind works on the copy home too.
+    expect(await pick(h.variantId, 2)).toMatchObject({ needsAudioPick: true });
+    expect(await heard(h.variantId)).toBeGreaterThan(0.8);
+    expect((await get()).audioTracks.find((t) => t.current)?.label).toBe("English");
+    await api("POST", `/api/variants/${h.variantId}/evict`);
+  }, 30_000);
 
   it("no room for a second file: the copy comes home untouched, and plays through the converted stream", async () => {
     const ID = 105;
