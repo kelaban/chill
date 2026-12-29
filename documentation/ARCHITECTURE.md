@@ -128,6 +128,8 @@ file path — only `last_variant_id` as a hint.
 1. Target transfer finishes → `mirror` job copies it home via aria2c to
    `library/.partial/`, verifies size + `ffprobe`, atomically renames to
    `library/Movies/<Title> (<Year>)/<Title> (<Year>) - <res>.<ext>`.
+   A second copy of the same resolution becomes `… - <res> copy 2.<ext>`; no copy ever
+   replaces another's file, and deleting one keeps a file another record uses (D71).
 2. New local variant; older variants get `superseded_by`. Both put.io copies become
    eviction candidates (first in line) — but never while still playing.
 3. If the title is playing, the server prepares a **seamless upgrade** (below) and

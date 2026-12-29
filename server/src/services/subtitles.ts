@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { SubtitleTrack } from "@chill/shared";
 import { newId, type Ctx } from "../context.js";
+import { isSidecarOf, stemOf } from "../domain/naming.js";
 import { factsFromName, langName, normalizeLang, parseCues, pickSubtitle, toVtt, type Remembered } from "../domain/subtitles.js";
 import { extractPcm, extractSubtitle, runProcess, type Probe } from "../media/ffmpeg.js";
 import { OS_HASH_CHUNK, openSubtitlesHash, pickExternal, speechEnvelope, syncToSpeech } from "../domain/subsync.js";
@@ -33,7 +34,6 @@ interface Row {
   nudge_s?: number;
 }
 
-const SIDE_EXT = /\.(srt|vtt|ass|ssa)$/i;
 const SOURCE_RANK: Record<string, number> = { folder: 0, mkv: 1, opensubtitles: 2 };
 
 function label(language: string | null, forced: boolean, sdh: boolean, hint?: string | null): string {
@@ -92,9 +92,9 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
   } else if (v.location === "local" && v.local_path) {
     const abs = path.join(ctx.cfg.libraryDir, v.local_path);
     const dir = path.dirname(abs);
-    const stem = path.basename(abs).replace(/\.[^.]+$/, "");
+    const stem = stemOf(path.basename(abs));
     for (const f of await fs.promises.readdir(dir).catch(() => [] as string[])) {
-      if (!SIDE_EXT.test(f) || !f.startsWith(stem)) continue;
+      if (!isSidecarOf(f, stem)) continue;
       const facts = factsFromName(f.slice(stem.length));
       found.push({ source: "sidecar", ref: path.relative(ctx.cfg.libraryDir, path.join(dir, f)), language: facts.language, label: label(facts.language, facts.forced, facts.sdh), forced: facts.forced ? 1 : 0, sdh: facts.sdh ? 1 : 0, codec: path.extname(f).slice(1).toLowerCase(), rank: 0 });
     }
@@ -271,7 +271,7 @@ export async function saveSidecars(ctx: Ctx, putioVariant: VariantRow, localRelP
   const wanted = new Set([PREFERRED_LANGUAGE, original].filter(Boolean));
   const rows = rowsFor(ctx, putioVariant.id).filter((r) => r.source === "putio" && r.language && wanted.has(r.language)).slice(0, 6);
   const abs = path.join(ctx.cfg.libraryDir, localRelPath);
-  const stem = abs.replace(/\.[^.]+$/, "");
+  const stem = stemOf(abs);
   const used = new Set<string>();
   let saved = 0;
   for (const r of rows) {

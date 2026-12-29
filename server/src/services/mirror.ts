@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { newId, type Ctx } from "../context.js";
-import { episodeLibraryPath, libraryPath } from "../domain/naming.js";
+import { episodeLibraryPath, libraryPath, uniquePath } from "../domain/naming.js";
 import { episodeRow, isEpisode } from "./shows.js";
 import { planAudio, remuxProblem, type AudioTrack } from "../domain/audio.js";
 import { fileFacts, probe, remuxAudioFirst } from "../media/ffmpeg.js";
@@ -96,9 +96,15 @@ export function registerMirrorJobs(ctx: Ctx) {
     }
 
     const ep = isEpisode(v.tmdb_id) ? episodeRow(ctx, v.tmdb_id) : undefined;
-    const rel = ep
-      ? episodeLibraryPath(t?.title ?? ep.show_imdb, t?.year ?? null, ep.season, ep.episode, ep.name, ext)
-      : libraryPath(t?.title ?? `Title ${v.tmdb_id}`, t?.year ?? null, v.tmdb_id, v.resolution, ext);
+    // Another copy may have this name already (two 2160p releases): never replace its file (D71).
+    const taken = ctx.db.prepare("SELECT local_path FROM variants WHERE local_path IS NOT NULL").pluck().all() as string[];
+    const rel = uniquePath(
+      (n) =>
+        ep
+          ? episodeLibraryPath(t?.title ?? ep.show_imdb, t?.year ?? null, ep.season, ep.episode, ep.name, ext, n)
+          : libraryPath(t?.title ?? `Title ${v.tmdb_id}`, t?.year ?? null, v.tmdb_id, v.resolution, ext, n),
+      taken,
+    );
     const abs = path.join(ctx.cfg.libraryDir, rel);
     await fs.promises.mkdir(path.dirname(abs), { recursive: true });
     await fs.promises.rename(partial, abs);

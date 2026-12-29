@@ -3,6 +3,7 @@ import path from "node:path";
 import type { JobDto, StorageReport, Tier, VariantDto } from "@chill/shared";
 import { putioFolder, type Ctx } from "../context.js";
 import { admit, cacheEvictions, DEFAULT_EVICTION, planEviction, type Admission, type Budget, type VariantFacts } from "../domain/storage.js";
+import { isSidecarOf, stemOf } from "../domain/naming.js";
 import { getSetting } from "../db.js";
 import { log } from "../log.js";
 import { forgetSubtitles } from "./subtitles.js";
@@ -121,11 +122,15 @@ function facts(ctx: Ctx, tier: Tier): VariantFacts[] {
   });
 }
 
-/** Delete one stored copy everywhere it lives, and forget it. */
+/**
+ * Delete one stored copy, and forget it. Its file stays if another copy's row
+ * points at it too: before D71 two copies of a film could end up sharing one.
+ */
 export async function evictVariant(ctx: Ctx, id: string, reason: string): Promise<void> {
   const v = variant(ctx, id);
   if (!v) return;
-  if (v.location === "putio" && v.putio_file_id) {
+  const others = ctx.db.prepare("SELECT local_path, putio_file_id FROM variants WHERE id != ?").all(id) as Pick<VariantRow, "local_path" | "putio_file_id">[];
+  if (v.location === "putio" && v.putio_file_id && !others.some((o) => o.putio_file_id === v.putio_file_id)) {
     // Delete the transfer's whole folder when the video sits in one.
     const f = await ctx.svc.putio.getFile(v.putio_file_id).catch(() => null);
     const parent = f?.parentId;
@@ -134,12 +139,12 @@ export async function evictVariant(ctx: Ctx, id: string, reason: string): Promis
     await ctx.svc.putio.deleteFiles([target]);
   } else if (v.location === "local" && v.local_path) {
     const abs = path.join(ctx.cfg.libraryDir, v.local_path);
-    await fs.promises.rm(abs, { force: true });
+    if (!others.some((o) => o.local_path === v.local_path)) await fs.promises.rm(abs, { force: true });
     const dir = path.dirname(abs);
-    // Its subtitle sidecars (`<stem>.en.srt`, …) go with it.
-    const stem = path.basename(abs).replace(/\.[^.]+$/, "");
-    for (const f of await fs.promises.readdir(dir).catch(() => [] as string[]))
-      if (f.startsWith(stem) && /\.(srt|vtt|ass|ssa)$/i.test(f)) await fs.promises.rm(path.join(dir, f), { force: true });
+    // Its subtitle sidecars (`<stem>.en.srt`, …) go with it, unless they're another copy's as well.
+    const stem = stemOf(path.basename(abs));
+    if (!others.some((o) => o.local_path && stemOf(o.local_path) === stemOf(v.local_path!)))
+      for (const f of await fs.promises.readdir(dir).catch(() => [] as string[])) if (isSidecarOf(f, stem)) await fs.promises.rm(path.join(dir, f), { force: true });
     if (dir.startsWith(ctx.cfg.libraryDir) && dir !== ctx.cfg.libraryDir) {
       const left = await fs.promises.readdir(dir).catch(() => ["?"]);
       if (left.length === 0) await fs.promises.rmdir(dir).catch(() => {});

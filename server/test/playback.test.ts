@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { alignFromWindows, crossCorrelate, fitLinear } from "../src/domain/align.js";
-import { libraryPath } from "../src/domain/naming.js";
+import { isSidecarOf, libraryPath, uniquePath } from "../src/domain/naming.js";
 import { alignmentBetween, composeAlignment, decideHandoffMode, isWatched, mapPosition, nextCut, type PlayableVariant, selectVariant } from "../src/domain/playback.js";
 
 const pv = (id: string, o: Partial<PlayableVariant>): PlayableVariant => ({
@@ -123,6 +123,7 @@ describe("naming", () => {
 describe("TV naming", () => {
   it("uses Plex's TV layout", async () => {
     const { episodeLibraryPath } = await import("../src/domain/naming.js");
+    expect(episodeLibraryPath("Show", null, 1, 2, "Pilot", "mkv", 2)).toBe("TV Shows/Show/Season 01/Show - S01E02 - Pilot - copy 2.mkv");
     expect(episodeLibraryPath("Stranger Things", 2016, 1, 2, "Chapter Two: The Weirdo on Maple Street", ".MKV")).toBe(
       "TV Shows/Stranger Things (2016)/Season 01/Stranger Things (2016) - S01E02 - Chapter Two The Weirdo on Maple Street.mkv",
     );
@@ -155,5 +156,24 @@ describe("alignmentBetween: mapping a copy's time onto another's", () => {
   it("composition agrees with applying one mapping after the other", () => {
     const m = composeAlignment({ a: 1.04, b: -3 }, { a: 0.99, b: 7 });
     expect(m.a * 50 + m.b).toBeCloseTo(0.99 * (1.04 * 50 - 3) + 7, 9);
+  });
+});
+
+describe("each home copy has a name of its own (D71)", () => {
+  const heat = (ext: string) => (n: number) => libraryPath("Heat", 1995, 949, 2160, ext, n);
+  const first = "Movies/Heat (1995) {tmdb-949}/Heat (1995) {tmdb-949} - 2160p.mkv";
+  it("numbers the second and third copy", () => {
+    expect(uniquePath(heat("mkv"), [])).toBe(first);
+    const second = uniquePath(heat("mkv"), [first]);
+    expect(second).toBe("Movies/Heat (1995) {tmdb-949}/Heat (1995) {tmdb-949} - 2160p copy 2.mkv");
+    expect(uniquePath(heat("mkv"), [first, second])).toMatch(/ copy 3\.mkv$/);
+    expect(uniquePath((n) => libraryPath("Heat", 1995, 949, null, "mkv", n), [libraryPath("Heat", 1995, 949, null, "mkv")])).toMatch(/\{tmdb-949\} - copy 2\.mkv$/);
+  });
+  it("another container is no difference: they'd share subtitle files", () => expect(uniquePath(heat("mp4"), [first])).toMatch(/ copy 2\.mp4$/));
+  it("tells whose subtitle a file is", () => {
+    expect(isSidecarOf("Heat - 2160p.en.srt", "Heat - 2160p")).toBe(true);
+    expect(isSidecarOf("Heat - 2160p.en.forced.2.srt", "Heat - 2160p")).toBe(true);
+    expect(isSidecarOf("Heat - 2160p copy 2.en.srt", "Heat - 2160p")).toBe(false);
+    expect(isSidecarOf("Heat - 2160p.mkv", "Heat - 2160p")).toBe(false);
   });
 });

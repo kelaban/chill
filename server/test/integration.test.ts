@@ -868,6 +868,68 @@ describe("a release that starts in the wrong language (D70)", () => {
   });
 });
 
+describe("two copies of a film at home (D71)", () => {
+  const ID = 419430;
+  type Row = { id: string; local_path: string };
+  const home = () => ctx.db.prepare("SELECT id, local_path FROM variants WHERE tmdb_id = ? AND location = 'local' ORDER BY created_at, rowid").all(ID) as Row[];
+  const abs = (r: Row, ext?: string) => path.join(ctx.cfg.libraryDir, ext ? r.local_path.replace(/\.\w+$/, ext) : r.local_path);
+  const evict = (id: string) => api("POST", `/api/variants/${id}/evict`);
+
+  it("the same resolution twice: each keeps its own file and subtitles", async () => {
+    const search = ctx.svc.chill.search;
+    ctx.svc.chill.search = async (q) => (await search(q)).filter((r) => !r.id.startsWith(`${ID}-`) || r.id === `${ID}-1080hdr`);
+    try {
+      await api("POST", `/api/titles/${ID}/play`);
+      await advance(20_000);
+      const [first] = home();
+      const bytes = fs.readFileSync(abs(first!));
+      // Another 1080p release, already on put.io, comes home as well.
+      const cols = (ctx.db.prepare("SELECT name FROM pragma_table_info('variants')").pluck().all() as string[]).filter((c) => !["id", "location", "local_path", "putio_file_id", "release_id", "subs_checked_at", "trickplay_json", "quality"].includes(c));
+      const p = ctx.svc.putio as FakePutio;
+      const file = { id: 777001, name: "Other.mp4", size: 5e9, fileType: "VIDEO", parentId: await p.ensureFolder(ctx.cfg.putioFolder), sample: "target" as const };
+      p.state().files.push(file);
+      ctx.db.prepare(`INSERT INTO variants (id, location, putio_file_id, release_id, quality, ${cols.join()}) SELECT 'v_other', 'putio', 777001, 'other-release', 'target', ${cols.join()} FROM variants WHERE id = ?`).run(first!.id);
+      ctx.jobs.enqueue("mirror.download", { variantId: "v_other" });
+      await advance(5000);
+      const [a, b] = home();
+      expect(a).toEqual(first);
+      expect(b!.local_path).toBe(a!.local_path.replace(".mp4", " copy 2.mp4"));
+      expect(fs.readFileSync(abs(a!)).equals(bytes)).toBe(true); // the first file is untouched
+      expect(fs.readFileSync(abs(b!)).equals(bytes)).toBe(false);
+      const sidecars = (r: Row) => ctx.db.prepare("SELECT ref FROM subtitles WHERE variant_id = ? AND source = 'sidecar'").pluck().all(r.id);
+      for (const r of [a!, b!]) expect(sidecars(r)).toEqual([r.local_path.replace(".mp4", ".en.srt")]);
+      // Deleting the first takes its own subtitles with it, not the second's.
+      await evict(a!.id);
+      expect([fs.existsSync(abs(a!)), fs.existsSync(abs(a!, ".en.srt"))]).toEqual([false, false]);
+      expect([fs.existsSync(abs(b!)), fs.existsSync(abs(b!, ".en.srt"))]).toEqual([true, true]);
+    } finally {
+      ctx.svc.chill.search = search;
+    }
+  });
+
+  it("two records of one file (left by the old naming): deleting one keeps the file, deleting both removes it", async () => {
+    const [b] = home();
+    const cols = (ctx.db.prepare("SELECT name FROM pragma_table_info('variants')").pluck().all() as string[]).filter((c) => c !== "id");
+    ctx.db.prepare(`INSERT INTO variants (id, ${cols.join()}) SELECT 'v_shared', ${cols.join()} FROM variants WHERE id = ?`).run(b!.id);
+    await evict(b!.id);
+    expect(home().map((r) => r.id)).toEqual(["v_shared"]);
+    expect([fs.existsSync(abs(b!)), fs.existsSync(abs(b!, ".en.srt"))]).toEqual([true, true]);
+    await evict("v_shared");
+    expect(fs.existsSync(path.dirname(abs(b!)))).toBe(false);
+  });
+
+  it("two records of one put.io file: the same", async () => {
+    const p = ctx.svc.putio as FakePutio;
+    p.state().files.push({ id: 777002, name: "Shared.mp4", size: 5e9, fileType: "VIDEO", parentId: await p.ensureFolder(ctx.cfg.putioFolder), sample: "instant" });
+    for (const id of ["v_p1", "v_p2"]) ctx.db.prepare("INSERT INTO variants (id, tmdb_id, location, quality, putio_file_id, size_bytes, label, created_at) VALUES (?, ?, 'putio', 'instant', 777002, 5e9, 'x', ?)").run(id, ID, t);
+    const there = () => p.state().files.some((f) => f.id === 777002);
+    await evict("v_p1");
+    expect(there()).toBe(true);
+    await evict("v_p2");
+    expect(there()).toBe(false);
+  });
+});
+
 describe("room for the copy home", () => {
   // The Apartment, 2026-12-26: the running copy job counted its own film as already stored,
   // so with an empty 50 GB library a 28.4 GB film waited for space forever.
