@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audioChoice, audioLang, isCommentary, isUnmistakable, pickAudio, planAudio, remuxOrder, remuxProblem, type AudioTrack, type FileFacts, type StreamFacts } from "../src/domain/audio.js";
+import { audioChoice, audioLang, isCommentary, pickAudio, planAudio, type AudioTrack } from "../src/domain/audio.js";
 
 /** "ita*" = tagged ita and default; "eng#" = an English commentary; "?" = untagged. */
 const tracks = (...xs: string[]): AudioTrack[] =>
@@ -62,47 +62,11 @@ describe("a track picked by hand (D74)", () => {
     expect(picked(["eng*", "eng#"], 1, ["eng*", "eng#"], false)).toEqual([1, true]);
   });
   it("rescues an untagged file, by the track's place", () => expect(picked(["?*", "?"], 1, ["?*", "?"], true)).toEqual([1, true]));
-  it("finds the track again where the copy home put it", () => expect(picked(["rus*", "ger", "eng"], 1, ["eng*", "rus", "ger"], true)).toEqual([2, true]));
+  it("finds the track again in a copy that holds it in another place", () => expect(picked(["rus*", "ger", "eng"], 1, ["eng*", "rus", "ger"], true)).toEqual([2, true]));
   it("on another release: the same language, or the automatic pick when it has none", () => {
     expect(picked(["rus*", "eng"], 1, ["eng", "rus*"], false)).toEqual([0, true]);
     expect(picked(["eng*", "ger"], 1, ["ita*", "eng"], false)).toEqual([1, true]);
     expect(picked(["?*", "?"], 1, ["eng*", "?"], false)).toEqual([0, false]); // an untagged track says nothing about another file
   });
-  it("knows when a track can't be told from another", () => {
-    const xs = tracks("rus*", "?", "?");
-    expect(xs.map((t) => isUnmistakable(xs, t))).toEqual([true, false, false]);
-    expect(audioChoice(xs, 9)).toBeNull();
-  });
-});
-
-describe("checking a rewritten file before it replaces the original", () => {
-  const s = (index: number, type: string, o: Partial<StreamFacts> = {}): StreamFacts => ({ index, type, codec: "x", language: null, title: null, flags: [], sideData: [], width: null, height: null, channels: null, startS: 0, fileName: null, mimeType: null, ...o });
-  const before: FileFacts = {
-    durationS: 7200, sizeBytes: 20e9,
-    streams: [
-      s(0, "video", { codec: "hevc", width: 3840, height: 2160, sideData: ["DOVI configuration record 8 1"] }), s(1, "audio", { language: "ita", flags: ["default", "original"] }), s(2, "audio", { language: "eng" }),
-      s(3, "subtitle", { language: "ita", flags: ["forced"] }), s(4, "subtitle", { language: "eng" }), s(5, "data"), s(6, "attachment", { codec: "ttf" }),
-    ],
-  };
-  const track = tracks("ita*", "eng")[1]!;
-  const good = (): FileFacts => {
-    const streams = remuxOrder(before.streams, track).map((x, index) => ({ ...x, index }));
-    streams[1] = { ...streams[1]!, flags: ["default"] };
-    streams[2] = { ...streams[2]!, flags: ["original"] };
-    return { ...before, streams };
-  };
-  const broken = (f: (x: FileFacts) => void) => (((x) => (f(x), remuxProblem(before, x, track)))(structuredClone(good())));
-  it("orders the streams: only the audio moves", () => expect(remuxOrder(before.streams, track).map((x) => x.index)).toEqual([0, 2, 1, 3, 4, 6]));
-  it("accepts a faithful one", () => expect(remuxProblem(before, good(), track)).toBeNull());
-  it.each<[string, (x: FileFacts) => void, RegExp]>([
-    ["lost Dolby Vision", (x) => (x.streams[0]!.sideData = []), /HDR/],
-    ["wrong track first", (x) => x.streams.splice(1, 2, x.streams[2]!, x.streams[1]!), /audio/],
-    ["two defaults", (x) => x.streams[2]!.flags.push("default"), /audio/],
-    ["a lost audio track", (x) => x.streams.splice(2, 1), /audio/],
-    ["subtitles swapped", (x) => x.streams.splice(3, 2, x.streams[4]!, x.streams[3]!), /subtitle/],
-    ["a lost font", (x) => x.streams.pop(), /attachments/],
-    ["a shifted picture", (x) => (x.streams[0]!.startS = 0.1), /starts/],
-    ["cut short", (x) => (x.durationS = 5000), /duration/],
-    ["much smaller", (x) => (x.sizeBytes = 15e9), /size/],
-  ])("refuses %s", (_, f, why) => expect(broken(f)).toMatch(why));
+  it("isn't a track the file doesn't have", () => expect(audioChoice(tracks("rus*", "?"), 9)).toBeNull());
 });

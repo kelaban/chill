@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { serve, type ServerType } from "@hono/node-server";
 import type { PlayStatus, ServerEvent, StorageReport, TrickplayManifest, UpgradeReady } from "@chill/shared";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { boot } from "../src/boot.js";
 import { loadConfig } from "../src/config.js";
@@ -14,15 +14,22 @@ import { FAKE_NO_RELEASES_ID } from "../src/fakes/catalog.js";
 import { ensureSamples } from "../src/fakes/samples.js";
 import { fakeServices, type FakePutio } from "../src/fakes/services.js";
 import { setLogSink } from "../src/log.js";
-import { extractPcm, fileFacts, probe, remuxAudioFirst, runProcess } from "../src/media/ffmpeg.js";
+import { extractPcm, probe, runProcess } from "../src/media/ffmpeg.js";
 import { backfillAudio } from "../src/services/audio.js";
 import { pendingUpgrade, prepareUpgrade } from "../src/services/upgrade.js";
+import { admitAndMakeRoom } from "../src/services/storage.js";
 import { fixedGate } from "../src/adapters/catalogGate.js";
 import { CHILL_SEARCH_BUDGET_MS, home, person, searchPeople, watchOn } from "../src/services/catalog.js";
 
 // End to end through the HTTP API with fake TMDB / chill.institute / put.io,
 // real SQLite, real ffmpeg (alignment, cut detection, probe) and a real HTTP
 // mirror download. A manual clock drives transfers and job scheduling.
+
+// The real thing, counted.
+vi.mock("../src/services/storage.js", async (real) => {
+  const m = await real<typeof import("../src/services/storage.js")>();
+  return { ...m, admitAndMakeRoom: vi.fn(m.admitAndMakeRoom) };
+});
 
 const SAMPLES_DIR = path.join(os.tmpdir(), "chill-test-samples");
 const HEAT = 949;
@@ -746,7 +753,7 @@ describe("a release that starts in the wrong language (D70)", () => {
   // The Invite, 2026-12-28: "ITA ENG MULTI", Italian first and default, played in Italian.
   // The Italian track is another noise, so copies only line up when both use the English one.
   const dir = path.join(os.tmpdir(), "chill-test-audio");
-  const dubbed = path.join(dir, "dubbed-v1.mkv");
+  const dubbed = path.join(dir, "dubbed-v2.mkv");
   const only = (id: number, keys: string[], real: Ctx["svc"]["chill"]["search"]) => async (q: string) => (await real(q)).filter((r) => !r.id.startsWith(`${id}-`) || keys.includes(r.id.slice(`${id}-`.length)));
   const fakeP = () => ctx.svc.putio as FakePutio;
   let undo = () => {};
@@ -757,16 +764,12 @@ describe("a release that starts in the wrong language (D70)", () => {
     const samples = await ensureSamples(SAMPLES_DIR, 60);
     const srt = path.join(dir, "s.srt");
     fs.writeFileSync(srt, "1\n00:00:01,000 --> 00:00:04,000\nLine\n");
-    const cover = path.join(dir, "cover.jpg");
-    await runProcess("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1", "-frames:v", "1", "-update", "1", cover]);
-    const font = path.join(dir, "font.ttf");
-    fs.writeFileSync(font, "not really a font");
     await runProcess("ffmpeg", [
       "-y", "-v", "error", "-i", samples.instant, "-f", "lavfi", "-i", "anoisesrc=d=60:c=pink:r=48000:a=0.25:seed=99", "-f", "lavfi", "-i", "anoisesrc=d=60:c=brown:r=48000:a=0.25:seed=3", "-i", srt, "-i", srt,
       "-map", "0:v", "-map", "1:a", "-map", "0:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-c:v", "copy", "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "aac", "-c:a:2", "aac", "-c:s", "srt",
       "-metadata:s:a:0", "language=ita", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=eng", "-metadata:s:a:2", "title=Commentary",
       "-metadata:s:s:0", "language=ita", "-metadata:s:s:1", "language=eng", "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "comment", "-disposition:s:0", "forced", "-disposition:s:1", "0",
-      "-attach", font, "-metadata:s:t:0", "mimetype=application/x-truetype-font", "-attach", cover, "-metadata:s:t:1", "mimetype=image/jpeg", `${dubbed}.tmp.mkv`,
+      `${dubbed}.tmp.mkv`,
     ]);
     fs.renameSync(`${dubbed}.tmp.mkv`, dubbed);
   }, 60_000);
@@ -826,30 +829,29 @@ describe("a release that starts in the wrong language (D70)", () => {
     await api("DELETE", `/api/titles/${ID}/play`);
   });
 
-  it("at home: English is moved first and made the default; nothing else changes", async () => {
+  it("at home: the very bytes that were downloaded, in one file, and room asked for once", async () => {
     const ID = 578;
     serveDubbed(ID, ["1080hdr"]);
+    vi.mocked(admitAndMakeRoom).mockClear();
     await api("POST", `/api/titles/${ID}/play`);
     await advance(20_000);
     const home = local(ID)!;
     const file = path.join(ctx.cfg.libraryDir, home.local_path);
-    const p = await probe(file);
-    expect(p.audio!.map((a) => [a.language, a.codec, a.default, a.commentary])).toEqual([["eng", "aac", true, false], ["ita", "ac3", false, false], ["eng", "aac", false, true]]);
-    expect(await likeTheFilm(file, 0)).toBeGreaterThan(0.95);
-    expect(p.subtitles.map((x) => [x.language, x.forced])).toEqual([["ita", true], ["eng", false]]);
-    const [was, is] = [await fileFacts(dubbed), await fileFacts(file)];
-    expect(is.streams.filter((s) => s.type === "attachment" || s.flags.includes("attached_pic"))).toHaveLength(2);
-    expect(is.streams.filter((s) => s.type === "video")).toHaveLength(2); // the film and its cover
-    expect(is.streams.filter((s) => s.type === "video" && !s.flags.includes("attached_pic"))).toHaveLength(1);
-    expect(Math.abs(is.durationS! - was.durationS!)).toBeLessThan(0.1);
-    const md5 = async (f: string) => (await runProcess("ffmpeg", ["-v", "error", "-i", f, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"])).stdout.toString();
-    expect(await md5(file)).toBe(await md5(dubbed)); // the picture is copied bit for bit
-    expect(home.audio_codec).toBe("aac");
-    expect((await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream).toMatchObject({ variantId: home.id, needsAudioPick: false });
+    expect(fs.readFileSync(file).equals(fs.readFileSync(dubbed))).toBe(true);
+    expect(fs.readdirSync(path.dirname(file)).filter((f) => /\.(mkv|mp4)$/.test(f))).toEqual([path.basename(file)]);
     expect(fs.readdirSync(path.join(ctx.cfg.libraryDir, ".partial"))).toEqual([]);
+    const { size_bytes } = ctx.db.prepare("SELECT size_bytes FROM variants WHERE id = ?").get(home.id) as { size_bytes: number };
+    expect(vi.mocked(admitAndMakeRoom).mock.calls.filter((c) => c[1] === "local" && c[3] === ID).map((c) => c[2])).toEqual([size_bytes]);
+    // It still starts in Italian: playback deals with that.
+    expect(home.audio_codec).toBe("aac");
+    const s = (await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream!;
+    expect(s).toMatchObject({ variantId: home.id, needsAudioPick: true });
+    expect(s.audioTracks.map((t) => [t.language, t.current])).toEqual([["it", false], ["en", true], ["en", false]]);
+    const { url } = await api<{ url: string }>("GET", `/api/stream/${home.id}/compat-start?t=0`);
+    expect(await likeTheFilm(base + url, null)).toBeGreaterThan(0.8);
   });
 
-  it("a track picked by hand plays at once, and is the one put first at home (D74)", async () => {
+  it("a track picked by hand plays at once, and at home too (D74)", async () => {
     const ID = 545611;
     serveDubbed(ID, ["1080hdr"]);
     const get = async () => (await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream!;
@@ -872,45 +874,14 @@ describe("a release that starts in the wrong language (D70)", () => {
     await advance(90_000);
     const h = await get();
     expect(h.label).toContain("Home");
-    expect(h).toMatchObject({ needsAudioPick: false });
-    expect(h.audioTracks.map((t) => [t.label, t.current])).toEqual([["English · Commentary", true], ["Italian", false], ["English", false]]);
+    expect(h).toMatchObject({ needsAudioPick: true });
+    expect(h.audioTracks.map((t) => [t.label, t.current])).toEqual([["Italian", false], ["English", false], ["English · Commentary", true]]);
     // Changing one's mind works on the copy home too.
-    expect(await pick(h.variantId, 2)).toMatchObject({ needsAudioPick: true });
+    expect(await pick(h.variantId, 1)).toMatchObject({ needsAudioPick: true });
     expect(await heard(h.variantId)).toBeGreaterThan(0.8);
     expect((await get()).audioTracks.find((t) => t.current)?.label).toBe("English");
     await api("POST", `/api/variants/${h.variantId}/evict`);
   }, 30_000);
-
-  it("no room for a second file: the copy comes home untouched, and plays through the converted stream", async () => {
-    const ID = 105;
-    serveDubbed(ID, ["1080hdr"]);
-    // Room for the film (3.1 GB) but not for two of it.
-    ctx.db.prepare("INSERT INTO settings (key, value_json) VALUES ('budgets', ?)").run(JSON.stringify({ local: { budgetBytes: 5e9 } }));
-    try {
-      await api("POST", `/api/titles/${ID}/play`);
-      await advance(20_000);
-      const home = local(ID)!;
-      expect(fs.readFileSync(path.join(ctx.cfg.libraryDir, home.local_path)).equals(fs.readFileSync(dubbed))).toBe(true);
-      expect((await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream).toMatchObject({ variantId: home.id, needsAudioPick: true });
-    } finally {
-      ctx.db.prepare("DELETE FROM settings WHERE key = 'budgets'").run();
-    }
-  });
-
-  it("a rewrite that fails leaves the untouched file", async () => {
-    const out = path.join(dir, "out.avi");
-    const { streams } = await fileFacts(dubbed);
-    await expect(remuxAudioFirst(dubbed, out, streams, (await probe(dubbed)).audio![1]!)).rejects.toThrow(/can't rewrite/);
-    expect(fs.existsSync(out)).toBe(false);
-    const ID = 329;
-    serveDubbed(ID, ["1080hdr"]);
-    const p = fakeP();
-    const named = p.getFile;
-    p.getFile = async (fid) => ({ ...(await named(fid)), name: "Film.avi" }); // a container it won't rewrite
-    await api("POST", `/api/titles/${ID}/play`);
-    await advance(20_000);
-    expect(fs.readFileSync(path.join(ctx.cfg.libraryDir, local(ID)!.local_path)).equals(fs.readFileSync(dubbed))).toBe(true);
-  });
 
   it("a copy measured before tracks were recorded is measured again, then handled the same", async () => {
     const ID = 313369;

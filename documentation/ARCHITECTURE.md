@@ -204,11 +204,9 @@ When the file wouldn't start with it by itself:
 - **Elsewhere:** `StreamInfo.needsAudioPick` sends the player to the converted
   stream (`services/compat.ts`), which maps the chosen track.
 - A put.io copy isn't offered before its tracks have been read.
-- **Copying home:** the mirror job rewrites the finished download with that track
-  first and default (`remuxAudioFirst`: every stream copied, times unchanged), if
-  admission control has room for both files. `remuxProblem` compares the result with
-  the original (streams, HDR and Dolby Vision data, subtitle order, duration, size);
-  any difference keeps the untouched file, which then plays like a put.io copy.
+
+Copying home never changes the file: it's stored byte for byte, once, and a film that
+starts with a dub is dealt with in playback, as above (DECISIONS D70 on why it isn't rewritten).
 
 The viewer can overrule it: ↑ in the player (or a click on "Audio: …") lists the
 copy's tracks. The pick is saved per film for the household (`audio_choice`) and
