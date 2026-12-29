@@ -211,8 +211,10 @@ starts with a dub is dealt with in playback, as above (DECISIONS D70 on why it i
 The viewer can overrule it: ↑ in the player (or a click on "Audio: …") lists the
 copy's tracks. The pick is saved per film for the household (`audio_choice`) and
 `planAudio` puts it before everything else, so all of the above follows it: that very
-track on the same release, its language on another (DECISIONS D74). The player reloads
-the copy where it is; one already at home isn't rewritten, but plays converted.
+track on the same release, its language on another (DECISIONS D74). The TV
+switches in the playing film (`HandoffEngine.changeAudio`); elsewhere, or when that
+fails, the copy loads again at the same spot, converted if need be. The ✓ in the menu
+follows the player's `onAudioTrack`, the track that is really playing, not the request.
 
 Alignment and subtitle sync listen to the chosen track too. Copies measured before
 tracks were recorded are measured again: at boot (home) or when opened (put.io).
