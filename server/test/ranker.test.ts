@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DEVICE, DEFAULT_PROFILE, isBetter, matchesTitle, meetsTarget, rank } from "../src/domain/ranker.js";
+import { DEFAULT_DEVICE, DEFAULT_PROFILE, hasExtraLanguages, isBetter, matchesTitle, meetsTarget, rank } from "../src/domain/ranker.js";
 import { factsOf, normalizeTitle, releaseLabel } from "../src/domain/release.js";
 import { HEAT, rel } from "./helpers.js";
 
@@ -91,6 +91,30 @@ describe("instant tier", () => {
   });
   it("excludes anything over the instant size cap", () => {
     expect(rank(HEAT, [rel({ size: 20e9, resolution: "2160p" })]).instant).toHaveLength(0);
+  });
+});
+
+describe("languages nobody asked for (D70)", () => {
+  const top = (title: Parameters<typeof rank>[0], rs: ReturnType<typeof rel>[], tier: "instant" | "target") => rank(title, rs)[tier][0]?.release.id;
+  it.each(["ITA ENG MULTI", "ita.eng", "MULTI", "HIN ENG"])("a plain release beats a similar one tagged %s, on both tiers", (language) => {
+    const tagged = rel({ id: "a-tagged", language, seeders: 110 });
+    const plain = rel({ id: "b-plain", seeders: 100 });
+    expect(top(HEAT, [tagged, plain], "instant")).toBe(plain.id);
+    const uhd = { resolution: "2160p", hdr: "HDR10", codec: "x265", size: 18e9 };
+    const plain4k = rel({ ...uhd, id: "b-plain4k", seeders: 100 });
+    expect(top(HEAT, [rel({ ...uhd, id: "a-tagged4k", language, seeders: 110 }), plain4k], "target")).toBe(plain4k.id);
+  });
+  it("is no ban: a tagged one with twice the seeders, or a better picture, still wins", () => {
+    const busy = rel({ language: "ITA ENG", seeders: 200 });
+    expect(top(HEAT, [busy, rel({ seeders: 100 })], "instant")).toBe(busy.id);
+    const dv = rel({ resolution: "2160p", hdr: "DV", codec: "x265", size: 18e9, seeders: 60, language: "ITA ENG" });
+    expect(top(HEAT, [dv, rel({ resolution: "2160p", hdr: "HDR10", codec: "x265", size: 18e9, seeders: 60 })], "target")).toBe(dv.id);
+  });
+  it("the film's own language and the household's are never extra", () => {
+    expect(hasExtraLanguages("JPN ENG", ["en", "ja"])).toBe(false);
+    expect(hasExtraLanguages("ENG", ["en"])).toBe(false);
+    expect(hasExtraLanguages(null, ["en"])).toBe(false);
+    expect(hasExtraLanguages("JPN ENG", ["en"])).toBe(true);
   });
 });
 

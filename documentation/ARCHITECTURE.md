@@ -182,6 +182,25 @@ The TV doesn't use cuts (below), so it never asks.
   instant pick with the target's dynamic range to make this case rare.
 - If alignment failed: next natural break, proportional position mapping.
 
+### Audio track
+
+A release can carry several languages. ffprobe records every audio track
+(`probe_json.audio`), and `domain/audio.ts` → `planAudio` picks the one to play: the
+film's original language, else the household's, never a commentary (DECISIONS D70).
+When the file wouldn't start with it by itself:
+
+- **From put.io:** `StreamInfo.needsAudioPick` sends the player to the converted
+  stream (`services/compat.ts`), which maps the chosen track. A copy isn't offered
+  before its tracks have been read.
+- **Copying home:** the mirror job rewrites the finished download with that track
+  first and default (`remuxAudioFirst`: every stream copied, times unchanged), if
+  admission control has room for both files. `remuxProblem` compares the result with
+  the original (streams, HDR and Dolby Vision data, subtitle order, duration, size);
+  any difference keeps the untouched file, which then plays converted.
+
+Alignment and subtitle sync listen to the chosen track too. Copies measured before
+tracks were recorded are measured again: at boot (home) or when opened (put.io).
+
 ### Subtitles
 
 Each stored copy's tracks are recorded once (`subtitles` table): a put.io copy

@@ -3,13 +3,43 @@ import path from "node:path";
 import { newId, type Ctx } from "../context.js";
 import { episodeLibraryPath, libraryPath } from "../domain/naming.js";
 import { episodeRow, isEpisode } from "./shows.js";
-import { probe } from "../media/ffmpeg.js";
+import { planAudio, remuxProblem, type AudioTrack } from "../domain/audio.js";
+import { fileFacts, probe, remuxAudioFirst } from "../media/ffmpeg.js";
 import { log } from "../log.js";
 import { queueUpgradeIfPlaying, supersedeLower } from "./acquirer.js";
+import { wantedAudio } from "./audio.js";
 import { download } from "./downloader.js";
 import { discover as discoverSubtitles, saveSidecars } from "./subtitles.js";
 import { queueTrickplay } from "./trickplay.js";
-import { admitAndMakeRoom, publishStorage, variant } from "./storage.js";
+import { admitAndMakeRoom, publishStorage, variant, type VariantRow } from "./storage.js";
+
+/**
+ * Rewrite a finished download so the film's own language is what plays (D70).
+ * False leaves it exactly as it was; it then plays through the converted stream.
+ */
+async function putAudioFirst(ctx: Ctx, v: VariantRow, file: string, track: AudioTrack): Promise<boolean> {
+  // Both files exist until the new one is checked. `v` is left out of what's in use, so ask for the pair.
+  const room = await admitAndMakeRoom(ctx, "local", v.size_bytes * 2, v.tmdb_id, v.id);
+  if (!room.ok) {
+    log.warn("no room to put the right audio first", { variant: v.id, reason: room.reason });
+    return false;
+  }
+  const ext = path.extname(file);
+  const out = `${file.slice(0, file.length - ext.length)}.audio${ext}`;
+  try {
+    const before = await fileFacts(file);
+    await remuxAudioFirst(file, out, before.streams, track);
+    const problem = remuxProblem(before, await fileFacts(out), track);
+    if (problem) throw new Error(problem);
+    await fs.promises.rename(out, file);
+    log.info("right audio put first", { variant: v.id, language: track.language, was: track.index });
+    return true;
+  } catch (err) {
+    log.warn("putting the right audio first failed; keeping the file as it was", { variant: v.id, err });
+    await fs.promises.rm(out, { force: true });
+    return false;
+  }
+}
 
 /** Copy a put.io variant to the home library, verified, Plex-named. */
 export function registerMirrorJobs(ctx: Ctx) {
@@ -51,11 +81,18 @@ export function registerMirrorJobs(ctx: Ctx) {
 
     // Verify: it must probe, and match the put.io copy's *measured* duration
     // within 2% (the catalog runtime is only an estimate, so never compare to it).
-    const p = await probe(partial);
+    let p = await probe(partial);
     const ref = v.probe_json ? ((JSON.parse(v.probe_json) as { durationS?: number }).durationS ?? null) : null;
     if (!p.durationS || (ref && Math.abs(p.durationS - ref) / ref > 0.02 && !ctx.fake)) {
       await fs.promises.rm(partial, { force: true });
       throw new Error(`mirror verify failed: duration ${p.durationS} vs ${ref}`);
+    }
+
+    const wanted = wantedAudio(ctx, v.tmdb_id);
+    const audio = planAudio(p.audio, wanted);
+    if (audio.reorder && audio.track) {
+      job.progress({ title: t?.title ?? null, detail: "Putting the right language first", percent: 100 });
+      if (await putAudioFirst(ctx, v, partial, audio.track)) p = await probe(partial);
     }
 
     const ep = isEpisode(v.tmdb_id) ? episodeRow(ctx, v.tmdb_id) : undefined;
@@ -79,7 +116,7 @@ export function registerMirrorJobs(ctx: Ctx) {
       .run(lid, v.tmdb_id, v.quality, v.release_id, v.acquisition_id, rel,
         // Demo mode serves tiny sample files; keep the release's nominal size for realistic accounting.
         ctx.fake ? v.size_bytes : size,
-        v.resolution, v.dynamic_range, p.videoCodec, p.audioCodec, p.container, p.durationS, v.label, v.edition, JSON.stringify(p), ctx.clock.now());
+        v.resolution, v.dynamic_range, p.videoCodec, audio.track?.codec ?? p.audioCodec, p.container, p.durationS, v.label, v.edition, JSON.stringify(p), ctx.clock.now());
     // The local copy is the same release: identity alignment.
     ctx.db.prepare("INSERT OR REPLACE INTO variant_alignments (from_id, to_id, a, b, residual_ms, aligned, created_at) VALUES (?, ?, 1, 0, 0, 1, ?)").run(v.id, lid, ctx.clock.now());
     supersedeLower(ctx, v.tmdb_id, lid);

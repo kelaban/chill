@@ -3,13 +3,15 @@ import { Readable } from "node:stream";
 import type { Ctx } from "../context.js";
 import { runProcess } from "../media/ffmpeg.js";
 import { log } from "../log.js";
+import { measuredAudioPlan } from "./audio.js";
 import { mediaInput } from "./media.js";
 import type { VariantRow } from "./storage.js";
 
 // "Compat" stream: the same file, repackaged on the fly for players that can't
 // decode its audio (desktop Chrome and AC3/E-AC3/DTS/TrueHD) or its container
 // (MKV in Safari). Video is copied untouched — no quality loss, almost no CPU —
-// and audio becomes stereo AAC. Output is fragmented MP4 piped to the player.
+// and audio becomes stereo AAC. It carries the track `domain/audio.ts` picks, so it's
+// also how a file that would start with a dub plays before (or without) a remux. Output is fragmented MP4 piped to the player.
 //
 // The browser's clock for such a stream starts at 0, so the player keeps an
 // offset: it asks /compat-start for the keyframe at or before the wanted time,
@@ -76,12 +78,13 @@ export type CompatFormat = "mp4" | "ts";
 /** Spawn the remux and return a streaming Response; the process dies with the request. */
 export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, signal: AbortSignal, format: CompatFormat = "mp4"): Promise<Response> {
   const input = await mediaInput(ctx, v);
+  const { track } = await measuredAudioPlan(ctx, v);
   const hevc = (v.video_codec ?? "").toLowerCase().includes("hevc") || (v.video_codec ?? "").includes("265");
   const args = [
     "-v", "error", "-nostdin",
     ...(start > 0 ? ["-ss", String(start)] : []),
     "-i", input,
-    "-map", "0:v:0", "-map", "0:a:0?",
+    "-map", "0:v:0", "-map", `0:a:${track?.index ?? 0}?`,
     "-c:v", "copy", ...(hevc && format === "mp4" ? ["-tag:v", "hvc1"] : []),
     ...(format === "ts" ? ["-c:a", "eac3", "-b:a", "640k"] : ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]),
     "-sn", "-dn",
@@ -99,6 +102,7 @@ export async function compatResponse(ctx: Ctx, v: VariantRow, start: number, sig
     if (code && code !== 255 && !signal.aborted) log.warn("compat remux exited", { code, variant: v.id, err: err.split("\n").slice(-3).join(" ") });
   });
   signal.addEventListener("abort", () => ff.kill("SIGKILL"));
+  if (signal.aborted) ff.kill("SIGKILL"); // the player left while the copy was being measured
   return new Response(Readable.toWeb(ff.stdout) as ReadableStream, {
     status: 200,
     headers: { "Content-Type": format === "ts" ? "video/mp2t" : "video/mp4", "Cache-Control": "no-store", "X-Chill-Start": String(start) },

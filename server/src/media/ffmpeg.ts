@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import type { DynamicRange } from "@chill/shared";
+import { audioFlags, isCommentary, remuxOrder, type AudioTrack, type FileFacts, type StreamFacts } from "../domain/audio.js";
 
 // Thin wrappers around ffprobe/ffmpeg. Inputs may be local paths or HTTP(S)
 // URLs (ffmpeg range-reads remote files, so we never download a put.io copy
@@ -35,6 +37,7 @@ export interface Probe {
   durationS: number | null;
   container: string | null;
   videoCodec: string | null;
+  /** The first audio stream's. */
   audioCodec: string | null;
   width: number | null;
   height: number | null;
@@ -42,6 +45,8 @@ export interface Probe {
   fps?: number | null;
   dynamicRange: DynamicRange;
   audioChannels: number | null;
+  /** Every audio stream, in order. Missing from probes stored before D70. */
+  audio?: AudioTrack[];
   /** Subtitle streams, in order (`index` is N in `-map 0:s:N`). */
   subtitles: ProbeSubtitle[];
 }
@@ -86,6 +91,17 @@ export async function probe(input: string): Promise<Probe> {
     fps: rate(v?.avg_frame_rate) ?? rate(v?.r_frame_rate),
     dynamicRange: dovi ? "DV" : pq ? "HDR10" : "SDR",
     audioChannels: a?.channels ?? null,
+    audio: (j.streams ?? [])
+      .filter((s) => s.codec_type === "audio")
+      .map((s, index) => ({
+        index,
+        codec: String(s.codec_name ?? "unknown"),
+        channels: s.channels ?? null,
+        language: s.tags?.language ?? null,
+        title: s.tags?.title ?? null,
+        default: s.disposition?.default === 1,
+        commentary: isCommentary(s.tags?.title ?? null, s.disposition),
+      })),
     subtitles: subs.map((s, index) => {
       const title: string | null = s.tags?.title ?? null;
       const t = (title ?? "").toLowerCase();
@@ -103,11 +119,11 @@ export async function probe(input: string): Promise<Probe> {
   };
 }
 
-/** Mono float PCM at `rate` Hz for [startS, startS + durS). */
-export async function extractPcm(input: string, startS: number, durS: number, rate = 8000, filter?: string): Promise<Float32Array> {
+/** Mono float PCM at `rate` Hz for [startS, startS + durS), from audio track `track` (null: ffmpeg's choice). */
+export async function extractPcm(input: string, startS: number, durS: number, rate = 8000, filter?: string, track: number | null = null): Promise<Float32Array> {
   const { stdout } = await run(
     "ffmpeg",
-    ["-v", "error", "-ss", String(Math.max(0, startS)), "-t", String(durS), "-i", input, "-vn", "-ac", "1", ...(filter ? ["-af", filter] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"],
+    ["-v", "error", "-ss", String(Math.max(0, startS)), "-t", String(durS), "-i", input, ...(track === null ? [] : ["-map", `0:a:${track}`]), "-vn", "-ac", "1", ...(filter ? ["-af", filter] : []), "-ar", String(rate), "-f", "f32le", "pipe:1"],
     { timeoutMs: 120_000 },
   );
   // Copy into an aligned buffer.
@@ -137,6 +153,74 @@ export async function detectCuts(input: string, startS: number, durS: number, th
   const scenes = [...stderr.matchAll(/lavfi\.scd\.time=([\d.]+)/g)].map((m) => base + Number(m[1]));
   const black = [...stderr.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)].map((m) => ({ start: base + Number(m[1]), end: base + Number(m[2]) }));
   return { scenes: [...new Set(scenes.map((s) => Math.round(s * 1000) / 1000))].sort((a, b) => a - b), black };
+}
+
+/** Every stream of a file, with what a remux must keep. */
+export async function fileFacts(input: string): Promise<FileFacts> {
+  const { stdout } = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", input], { timeoutMs: 60_000 });
+  const j = JSON.parse(stdout.toString()) as { format?: any; streams?: any[] };
+  return {
+    durationS: j.format?.duration ? Number(j.format.duration) : null,
+    sizeBytes: Number(j.format?.size ?? 0),
+    streams: (j.streams ?? []).map((s) => ({
+      index: s.index,
+      type: String(s.codec_type ?? "unknown"),
+      codec: String(s.codec_name ?? "unknown"),
+      language: s.tags?.language ?? null,
+      title: s.tags?.title ?? null,
+      flags: Object.entries(s.disposition ?? {}).filter(([, on]) => on === 1).map(([k]) => k),
+      sideData: (s.side_data_list ?? []).map((d: any) => [d.side_data_type, d.dv_profile, d.dv_bl_signal_compatibility_id].filter((x) => x !== undefined).join(" ")),
+      width: s.width ?? null,
+      height: s.height ?? null,
+      channels: s.channels ?? null,
+      startS: Number(s.start_time ?? 0) || 0,
+      fileName: s.tags?.filename ?? s.tags?.FILENAME ?? null,
+      mimeType: s.tags?.mimetype ?? s.tags?.MIMETYPE ?? null,
+    })),
+  };
+}
+
+const REMUXABLE = /\.(mkv|mp4|m4v)$/i;
+
+/**
+ * The same file with audio track `track` first and default. Every stream is
+ * copied, none re-encoded, and times don't move. The caller checks the result
+ * (`remuxProblem`) before using it.
+ */
+export async function remuxAudioFirst(input: string, output: string, streams: StreamFacts[], track: AudioTrack): Promise<void> {
+  if (!REMUXABLE.test(output)) throw new Error(`can't rewrite ${path.extname(output) || "this kind of file"}`);
+  const mkv = /\.mkv$/i.test(output);
+  const order = remuxOrder(streams, track);
+  // Matroska holds cover art as an attachment. Copied like a stream it would come back as a second film track, so it's attached again.
+  const covers = mkv ? order.filter((s) => s.flags.includes("attached_pic")) : [];
+  const mapped = order.filter((s) => !covers.includes(s));
+  const coverFiles = covers.map((_, i) => `${output}.cover${i}`);
+  let t = mapped.filter((s) => s.type === "attachment").length;
+  try {
+    for (const [i, s] of covers.entries())
+      await run("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", input, "-map", `0:${s.index}`, "-c", "copy", "-frames:v", "1", "-update", "1", "-f", "image2", coverFiles[i]!], { timeoutMs: 60_000 });
+    await run(
+      "ffmpeg",
+      [
+        "-v", "error", "-nostdin", "-y", "-copyts", "-i", input,
+        ...mapped.flatMap((s) => ["-map", `0:${s.index}`]),
+        ...covers.flatMap((s, i) => {
+          const n = t++;
+          const type = s.mimeType ?? (s.codec === "png" ? "image/png" : "image/jpeg");
+          return ["-attach", coverFiles[i]!, `-metadata:s:t:${n}`, `mimetype=${type}`, `-metadata:s:t:${n}`, `filename=${s.fileName ?? `cover.${s.codec === "png" ? "png" : "jpg"}`}`];
+        }),
+        "-c", "copy",
+        "-strict", "unofficial", // or Dolby Vision's configuration isn't written
+        ...mapped.filter((s) => s.type === "audio").flatMap((s, i) => [`-disposition:a:${i}`, audioFlags(s, i === 0).join("+") || "0"]),
+        "-max_muxing_queue_size", "9999",
+        ...(mkv ? [] : ["-movflags", "+faststart"]),
+        output,
+      ],
+      { timeoutMs: 2 * 3_600_000, nice: 10 },
+    );
+  } finally {
+    for (const f of coverFiles) await fs.promises.rm(f, { force: true });
+  }
 }
 
 /** One text subtitle stream as WebVTT (reads the whole file: use on local copies). */

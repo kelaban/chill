@@ -13,6 +13,12 @@ export const W = {
   preferSameEdition: 3,
   /** Original-language-only release (e.g. Korean audio for a Korean film): fine, subtitles needed. */
   originalLanguageOnly: 2,
+  /**
+   * Tagged with languages nobody here asked for ("ITA ENG MULTI"): they cost space, and
+   * the file may start in one (DECISIONS D70). Worth half a doubling of seeders on each
+   * tier: enough to settle a near-tie, never to trade a better picture for a tidier tag.
+   */
+  extraLanguages: { instant: 1.5, target: 0.5 },
   instant: {
     /** Per doubling of seeders: speed of finishing on put.io dominates. */
     seeders: 3,

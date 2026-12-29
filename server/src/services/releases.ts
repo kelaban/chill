@@ -88,9 +88,9 @@ export function availability(ctx: Ctx, tmdbId: number): Availability {
     const pending = ctx.db.prepare("SELECT 1 FROM jobs WHERE type = 'releases.search' AND state IN ('queued','running') AND json_extract(payload_json, '$.tmdbId') = ?").get(tmdbId);
     return pending ? { state: "searching" } : { state: "unknown" };
   }
-  const row = ctx.db.prepare("SELECT title, original_title, year, imdb_id, runtime_min FROM titles WHERE tmdb_id = ?").get(tmdbId) as any;
+  const row = ctx.db.prepare("SELECT title, original_title, year, imdb_id, runtime_min, original_language FROM titles WHERE tmdb_id = ?").get(tmdbId) as any;
   if (!row) return { state: "unknown" };
-  const r = rank({ title: row.title, originalTitle: row.original_title, year: row.year, imdbId: row.imdb_id, runtimeMin: row.runtime_min }, load(ctx, tmdbId), qualityProfile(ctx), deviceCaps(ctx));
+  const r = rank({ title: row.title, originalTitle: row.original_title, year: row.year, imdbId: row.imdb_id, runtimeMin: row.runtime_min, originalLanguage: row.original_language }, load(ctx, tmdbId), qualityProfile(ctx), deviceCaps(ctx));
   const top = r.instant[0];
   if (!top) return { state: "none" };
   const upgrade = planUpgradeRace(

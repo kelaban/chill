@@ -27,6 +27,12 @@ export function languageOk(tag: string | null, wanted: string[]): boolean {
   return tokens.some((t) => accept.has(t));
 }
 
+/** Does the tag name a language outside `wanted`? "Multi" does; "dual" and "und" say too little. */
+export function hasExtraLanguages(tag: string | null, wanted: string[]): boolean {
+  const tokens = (tag ?? "").toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  return tokens.some((t) => t === "multi" || !languageOk(t, wanted));
+}
+
 export interface QualityProfile {
   target: {
     resolution: 2160 | 1080;
@@ -173,7 +179,8 @@ export function rank(
   device: DeviceCaps = DEFAULT_DEVICE,
   prefer?: { releaseId?: string | null; edition?: string | null },
 ): Ranking {
-  const kept: { r: Release; f: ReleaseFacts; bonus: number }[] = [];
+  const kept: { r: Release; f: ReleaseFacts; bonus: number; extra: boolean }[] = [];
+  const welcome = [...profile.languages, ...(title.originalLanguage ? [title.originalLanguage] : [])];
   const dropped: Ranking["dropped"] = [];
   const seen = new Set<string>();
   for (const r of releases) {
@@ -197,19 +204,19 @@ export function rank(
       (original ? -W.originalLanguageOnly : 0) +
       (prefer?.releaseId === r.id ? W.preferSameRelease : 0) +
       (prefer?.edition !== undefined && (prefer.edition ?? null) === f.edition ? W.preferSameEdition : 0);
-    kept.push({ r, f, bonus });
+    kept.push({ r, f, bonus, extra: hasExtraLanguages(f.language, welcome) });
   }
   // Target first: the instant pick prefers the dynamic range it will upgrade to.
   const target: Scored[] = [];
-  for (const { r, f, bonus } of kept) {
+  for (const { r, f, bonus, extra } of kept) {
     const ts = targetScore(r, f, profile, device, title.runtimeMin);
-    if (ts !== null) target.push({ release: r, facts: f, score: ts + bonus });
+    if (ts !== null) target.push({ release: r, facts: f, score: ts + bonus - (extra ? W.extraLanguages.target : 0) });
   }
   target.sort(bySCore);
   const ranges = target[0] ? [target[0].facts.dynamicRange] : profile.target.dynamicRanges;
   const instant: Scored[] = kept
     .filter(({ r }) => r.sizeBytes <= profile.instant.maxBytes)
-    .map(({ r, f, bonus }) => ({ release: r, facts: f, score: instantScore(r, f, profile, device, ranges) + bonus }));
+    .map(({ r, f, bonus, extra }) => ({ release: r, facts: f, score: instantScore(r, f, profile, device, ranges) + bonus - (extra ? W.extraLanguages.instant : 0) }));
   instant.sort(bySCore);
   return { instant, target, dropped };
 }

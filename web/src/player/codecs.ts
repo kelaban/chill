@@ -36,6 +36,7 @@ export function canOpenContainer(container: string | null): boolean | null {
 /** Should this stream go through the server's compat remux (AAC audio, MP4) instead of direct play? */
 export function needsCompat(s: StreamInfo): boolean {
   if (s.kind !== "file") return false;
+  if (s.needsAudioPick) return true; // the film's own language isn't the track this file starts with
   return canDecodeAudio(s.audioCodec) === false || canOpenContainer(s.container) === false;
 }
 

@@ -5,6 +5,7 @@ import { decideHandoffMode } from "../domain/playback.js";
 import { detectCuts, extractPcm } from "../media/ffmpeg.js";
 import { log } from "../log.js";
 import { streamInfo } from "./acquirer.js";
+import { measuredAudioPlan } from "./audio.js";
 import { mediaInput } from "./media.js";
 import { variant, type VariantRow } from "./storage.js";
 
@@ -27,6 +28,8 @@ async function align(ctx: Ctx, from: VariantRow, to: VariantRow): Promise<Alignm
     result = { a: 1, b: 0, residualMs: 0, aligned: true };
   } else {
     const [inFrom, inTo] = await Promise.all([mediaInput(ctx, from), mediaInput(ctx, to)]);
+    // The tracks that play: two copies' Italian and English tracks would never line up.
+    const [ofFrom, ofTo] = await Promise.all([measuredAudioPlan(ctx, from), measuredAudioPlan(ctx, to)]).then((ps) => ps.map((p) => p.track?.index ?? null));
     const dur = from.duration_s ?? 0;
     // Short films (demo samples) get short windows; features get 20 s windows ±30 s.
     const win = Math.min(20, Math.max(3, dur * 0.05));
@@ -34,7 +37,7 @@ async function align(ctx: Ctx, from: VariantRow, to: VariantRow): Promise<Alignm
     const anchors = [0.1, 0.5, 0.9].map((f) => Math.max(margin, dur * f));
     const windows = [];
     for (const t of anchors) {
-      const [a, b] = await Promise.all([extractPcm(inFrom, t, win, RATE), extractPcm(inTo, t - margin, win + 2 * margin, RATE)]);
+      const [a, b] = await Promise.all([extractPcm(inFrom, t, win, RATE, undefined, ofFrom), extractPcm(inTo, t - margin, win + 2 * margin, RATE, undefined, ofTo)]);
       windows.push({ fromStartS: t, toStartS: t - margin, from: a, to: b });
     }
     result = alignFromWindows(windows, RATE);

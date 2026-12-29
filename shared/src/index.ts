@@ -169,6 +169,12 @@ export interface StreamInfo {
   /** Container family (mp4, mkv, …) or null if unknown. */
   container: string | null;
   audioChannels: number | null;
+  /**
+   * Played directly, the file starts with the wrong audio track (a dub, a
+   * commentary): use the server's converted stream, which carries the right one.
+   * `audioCodec` and `audioChannels` are the right track's.
+   */
+  needsAudioPick: boolean;
   subtitles: SubtitleTrack[];
   /** The track to start with for this profile, or null for none. */
   subtitleId: string | null;

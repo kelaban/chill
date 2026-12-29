@@ -40,7 +40,6 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": "2160p HDR10 BluRay · 16.1 GB",
   },
   "Heart of the Beast 2026": {
-    "backup": "2160p Dolby Vision WEB-DL · 21.4 GB",
     "instant": "2160p Dolby Vision WEBRip · 4.9 GB · 410 seeders",
     "seamless": true,
     "upgrade": "2160p Dolby Vision WEB-DL · 19.0 GB",
@@ -105,9 +104,9 @@ exports[`ranker on real chill.institute results > locks today's picks (review th
     "upgrade": "2160p Dolby Vision BluRay · 16.3 GB",
   },
   "The Matrix 1999": {
-    "backup": "2160p Dolby Vision WEB-DL · 26.3 GB",
-    "instant": "2160p Dolby Vision · 4.3 GB · 44 seeders",
-    "seamless": true,
+    "backup": "2160p HDR10 BluRay · 13.2 GB",
+    "instant": "1080p BluRay · 3.3 GB · 238 seeders",
+    "seamless": false,
     "upgrade": "2160p Dolby Vision WEB-DL · 22.7 GB",
   },
   "Top Gun: Maverick 2022": {

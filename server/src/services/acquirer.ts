@@ -7,6 +7,7 @@ import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
 import { log } from "../log.js";
+import { audioPlan, saveProbe } from "./audio.js";
 import { ensureTitle, watchState } from "./catalog.js";
 import { deviceCaps, qualityProfile, ranking, releaseById, searchReleases } from "./releases.js";
 import { defaultSubtitle, discover as discoverSubtitles, subtitlesNeedCheck, tracksFor } from "./subtitles.js";
@@ -68,6 +69,7 @@ const toPlayable = (v: VariantRow): PlayableVariant => ({
 export function streamInfo(ctx: Ctx, v: VariantRow, profileId: number): StreamInfo {
   // Copies from before subtitles existed (or whose check failed) get looked at in the background.
   if (subtitlesNeedCheck(ctx, v.id)) ctx.jobs.enqueue("subtitles.discover", { variantId: v.id }, { dedupeKey: `subs:${v.id}` });
+  const audio = audioPlan(ctx, v);
   const ws = watchState(ctx, profileId, v.tmdb_id);
   let startAtS = 0;
   if (ws && !ws.watched && ws.position_s > 30) {
@@ -85,10 +87,11 @@ export function streamInfo(ctx: Ctx, v: VariantRow, profileId: number): StreamIn
     dynamicRange: v.dynamic_range,
     startAtS,
     durationS: v.duration_s,
-    audioCodec: normalizeCodec(v.audio_codec),
+    audioCodec: normalizeCodec(audio.track?.codec ?? v.audio_codec),
     videoCodec: normalizeCodec(v.video_codec),
     container: normalizeContainer(v.container),
-    audioChannels: v.probe_json ? ((JSON.parse(v.probe_json) as { audioChannels?: number | null }).audioChannels ?? null) : null,
+    needsAudioPick: audio.reorder,
+    audioChannels: audio.track ? audio.track.channels : v.probe_json ? ((JSON.parse(v.probe_json) as { audioChannels?: number | null }).audioChannels ?? null) : null,
     subtitles: tracksFor(ctx, v.id),
     subtitleId: defaultSubtitle(ctx, profileId, v),
   };
@@ -428,11 +431,13 @@ export function registerAcquireJobs(ctx: Ctx) {
     const f = rel ? factsOf(rel) : null;
     const runtime = ctx.db.prepare("SELECT runtime_min FROM titles WHERE tmdb_id = ?").pluck().get(a.tmdb_id) as number | null;
     const vid = newId("v");
+    // Not playable until its audio tracks are known: whoever polled in between would get the file's own first track.
+    ctx.db.prepare("DELETE FROM variants WHERE acquisition_id = ? AND ready = 0").run(a.id); // left by a restart right here
     ctx.db
       .prepare(
         `INSERT INTO variants (id, tmdb_id, location, quality, release_id, acquisition_id, putio_file_id, size_bytes, resolution, dynamic_range,
            video_codec, audio_codec, duration_s, label, edition, ready, created_at)
-         VALUES (?, ?, 'putio', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+         VALUES (?, ?, 'putio', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       )
       .run(vid, a.tmdb_id, a.tier, a.release_id, a.id, file.id, file.size, f?.resolution ?? null, f?.dynamicRange ?? "SDR", f?.video ?? null, f?.audio ?? null,
         runtime ? runtime * 60 : null, rel ? withService(releaseLabel(rel), rel) : file.name, f?.edition ?? null, ctx.clock.now());
@@ -443,14 +448,12 @@ export function registerAcquireJobs(ctx: Ctx) {
       const { mediaInput } = await import("./media.js");
       const { probe } = await import("../media/ffmpeg.js");
       const p = await Promise.race([probe(await mediaInput(ctx, variant(ctx, vid)!)), new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
-      if (p)
-        ctx.db
-          .prepare("UPDATE variants SET duration_s = COALESCE(?, duration_s), video_codec = COALESCE(?, video_codec), audio_codec = COALESCE(?, audio_codec), container = ?, probe_json = ? WHERE id = ?")
-          .run(p.durationS, p.videoCodec, p.audioCodec, p.container, JSON.stringify(p), vid);
+      if (p) saveProbe(ctx, { id: vid, tmdb_id: a.tmdb_id }, p);
     } catch (err) {
       log.warn("probe before ready failed", { variant: vid, err });
     }
     await discoverSubtitles(ctx, variant(ctx, vid)!).catch((err) => log.warn("subtitle discovery failed", { variant: vid, err }));
+    ctx.db.prepare("UPDATE variants SET ready = 1 WHERE id = ?").run(vid);
     update(ctx, acqId, { state: "ready", putio_file_id: file.id, percent: 100, eta_s: 0 });
     ctx.db.prepare("UPDATE acquisitions SET ready_at = ? WHERE id = ?").run(ctx.clock.now(), acqId);
     log.info("ready on put.io", { tmdbId: a.tmdb_id, tier: a.tier, variant: vid });
@@ -483,10 +486,7 @@ export function registerAcquireJobs(ctx: Ctx) {
     const { mediaInput } = await import("./media.js");
     const input = await mediaInput(ctx, v);
     const { probe } = await import("../media/ffmpeg.js");
-    const p = await probe(input);
-    ctx.db
-      .prepare("UPDATE variants SET duration_s = COALESCE(?, duration_s), video_codec = COALESCE(?, video_codec), audio_codec = COALESCE(?, audio_codec), container = ?, probe_json = ? WHERE id = ?")
-      .run(p.durationS, p.videoCodec, p.audioCodec, p.container, JSON.stringify(p), variantId);
+    saveProbe(ctx, v, await probe(input));
   });
 }
 

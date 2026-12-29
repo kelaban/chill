@@ -7,6 +7,7 @@ import { extractPcm, extractSubtitle, runProcess, type Probe } from "../media/ff
 import { OS_HASH_CHUNK, openSubtitlesHash, pickExternal, speechEnvelope, syncToSpeech } from "../domain/subsync.js";
 import { cached } from "../db.js";
 import { log } from "../log.js";
+import { measuredAudioPlan } from "./audio.js";
 import type { VariantRow } from "./storage.js";
 
 // Subtitles per stored copy (see documentation/plans/phase-4-subtitles.md).
@@ -360,10 +361,11 @@ async function syncExternal(ctx: Ctx, subtitleId: string): Promise<void> {
   }
   const len = Math.min(240, dur / 5);
   const rate = 8000;
+  const { track } = await measuredAudioPlan(ctx, v);
   const windows = [];
   for (const at of [0.2, 0.5, 0.8]) {
     const startS = Math.max(0, dur * at - len / 2);
-    const pcm = await extractPcm(abs, startS, len, rate, "highpass=f=200,lowpass=f=3400");
+    const pcm = await extractPcm(abs, startS, len, rate, "highpass=f=200,lowpass=f=3400", track?.index ?? null);
     windows.push({ startS, envelope: speechEnvelope(pcm, rate) });
   }
   const cues = parseCues(await externalText(ctx, r));
