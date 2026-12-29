@@ -9,7 +9,7 @@ import { StallWatch, type Stall } from "../player/stalls";
 import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
 import { isBack, isWebOs, KEY } from "../keys";
-import { audioIsSilent, needsCompat } from "../player/codecs";
+import { audioIsSilent, needsCompat, picksAudio } from "../player/codecs";
 import { HandoffEngine } from "../player/handoff";
 import { THUMB_SCALE, Thumb } from "../player/trickplay";
 import type { TrickplayManifest } from "@chill/shared";
@@ -287,9 +287,13 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         const v = watch.endedEarly(performance.now(), at);
         if (v && !handling) void onFreeze(v);
       },
+      onAudioPick: (r) => {
+        setPath(engine.current?.isCompat ? "compat" : "direct");
+        void record({ kind: "audio-pick", tmdbId, ...r });
+      },
       onSelfPaused: () => void record({ kind: "self-paused", tmdbId, ...engine.current?.snapshot() }),
       onDebug: (m) => console.debug("[handoff]", m),
-    }, { needsCompat, tv: isWebOs(), keyframes: api.keyframes });
+    }, { needsCompat, picksAudio, tv: isWebOs(), keyframes: api.keyframes });
     engine.current = e;
     (window as unknown as { __chillEngine?: HandoffEngine }).__chillEngine = e;
     (window as unknown as { __chillHandoff?: unknown[] }).__chillHandoff ??= [];
@@ -313,7 +317,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     // warn about) → same copy, same moment, via the compat remux.
     const silenceCheck = setInterval(() => {
       const cur = engine.current;
-      if (!cur || cur.isCompat || cur.active.paused || cur.active.currentTime < 3) return;
+      if (!cur || cur.isCompat || cur.pickingAudio || cur.active.paused || cur.active.currentTime < 3) return;
       clearInterval(silenceCheck); // judge once, after 3 s of real playback
       if (audioIsSilent(cur.active)) {
         console.debug("[handoff] no audio decoded: switching to compat stream");

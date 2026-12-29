@@ -7,7 +7,7 @@ import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
 import { log } from "../log.js";
-import { audioPlan, saveProbe } from "./audio.js";
+import { audioPick, audioPlan, saveProbe } from "./audio.js";
 import { ensureTitle, watchState } from "./catalog.js";
 import { deviceCaps, qualityProfile, ranking, releaseById, searchReleases } from "./releases.js";
 import { defaultSubtitle, discover as discoverSubtitles, subtitlesNeedCheck, tracksFor } from "./subtitles.js";
@@ -91,6 +91,7 @@ export function streamInfo(ctx: Ctx, v: VariantRow, profileId: number): StreamIn
     videoCodec: normalizeCodec(v.video_codec),
     container: normalizeContainer(v.container),
     needsAudioPick: audio.reorder,
+    audioPick: audioPick(v, audio),
     audioChannels: audio.track ? audio.track.channels : v.probe_json ? ((JSON.parse(v.probe_json) as { audioChannels?: number | null }).audioChannels ?? null) : null,
     subtitles: tracksFor(ctx, v.id),
     subtitleId: defaultSubtitle(ctx, profileId, v),

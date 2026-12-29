@@ -36,8 +36,16 @@ export function canOpenContainer(container: string | null): boolean | null {
 /** Should this stream go through the server's compat remux (AAC audio, MP4) instead of direct play? */
 export function needsCompat(s: StreamInfo): boolean {
   if (s.kind !== "file") return false;
-  if (s.needsAudioPick) return true; // the film's own language isn't the track this file starts with
+  if (s.needsAudioPick && !picksAudio(s)) return true; // the film's own language isn't the track this file starts with
   return canDecodeAudio(s.audioCodec) === false || canOpenContainer(s.container) === false;
+}
+
+/**
+ * Does the player switch this file to the right audio track itself? Only the TV, where it's
+ * measured (DECISIONS D73). Whether it can play the track is still `needsCompat`'s question.
+ */
+export function picksAudio(s: StreamInfo): boolean {
+  return s.kind === "file" && s.needsAudioPick && !!s.audioPick && isWebOs() && "audioTracks" in probe();
 }
 
 /** Chrome/Edge expose decoded byte counters; elsewhere this returns null (unknown). */

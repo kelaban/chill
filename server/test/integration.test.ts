@@ -782,6 +782,7 @@ describe("a release that starts in the wrong language (D70)", () => {
     expect(early[0]).toBe("transferring"); // not offered before its tracks are known
     const s = (await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream!;
     expect(s).toMatchObject({ needsAudioPick: true, audioCodec: "aac", audioChannels: 1, container: "mkv" });
+    expect(s.audioPick).toEqual({ index: 1, languages: ["it", "en", "en"] }); // for the TV, which switches itself (D73)
     for (const [format, codec] of [["", "aac"], ["&format=ts", "eac3"]]) {
       const { url } = await api<{ url: string }>("GET", `/api/stream/${s.variantId}/compat-start?t=0${format}`);
       expect((await probe(base + url)).audioCodec).toBe(codec);
@@ -818,7 +819,7 @@ describe("a release that starts in the wrong language (D70)", () => {
     const md5 = async (f: string) => (await runProcess("ffmpeg", ["-v", "error", "-i", f, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"])).stdout.toString();
     expect(await md5(file)).toBe(await md5(dubbed)); // the picture is copied bit for bit
     expect(home.audio_codec).toBe("aac");
-    expect((await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream).toMatchObject({ variantId: home.id, needsAudioPick: false });
+    expect((await api<PlayStatus>("GET", `/api/titles/${ID}/play`)).stream).toMatchObject({ variantId: home.id, needsAudioPick: false, audioPick: null });
     expect(fs.readdirSync(path.join(ctx.cfg.libraryDir, ".partial"))).toEqual([]);
   });
 

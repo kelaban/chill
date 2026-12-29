@@ -1,5 +1,6 @@
+import type { AudioPick } from "@chill/shared";
 import type { Ctx } from "../context.js";
-import { planAudio, type AudioPlan, type WantedAudio } from "../domain/audio.js";
+import { audioLang, planAudio, type AudioPlan, type WantedAudio } from "../domain/audio.js";
 import { probe, type Probe } from "../media/ffmpeg.js";
 import { log } from "../log.js";
 import { mediaInput } from "./media.js";
@@ -21,6 +22,12 @@ export function audioPlan(ctx: Ctx, v: VariantRow): AudioPlan {
   const tracks = tracksOf(v);
   if (!tracks && v.probe_json) ctx.jobs.enqueue("variant.probe", { variantId: v.id }, { dedupeKey: `probe:${v.id}` });
   return planAudio(tracks, wantedAudio(ctx, v.tmdb_id));
+}
+
+/** What a player that switches tracks itself needs to find the right one (D73). */
+export function audioPick(v: VariantRow, plan: AudioPlan): AudioPick | null {
+  if (!plan.reorder || !plan.track) return null;
+  return { index: plan.track.index, languages: tracksOf(v)!.map((t) => audioLang(t.language)) };
 }
 
 /** The same, measuring the copy first if its tracks aren't known. */

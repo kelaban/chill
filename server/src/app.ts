@@ -29,6 +29,7 @@ const PLAYBACK_STOPS: Record<string, { level: "info" | "warn"; msg: string }> = 
   stall: { level: "warn", msg: "playback stalled" },
   pause: { level: "info", msg: "paused by the viewer" },
   resume: { level: "info", msg: "resumed by the viewer" },
+  "audio-pick": { level: "info", msg: "audio track chosen on the TV" },
 };
 
 const int = (s: string | undefined, d: number) => {

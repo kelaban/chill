@@ -1,6 +1,6 @@
 import type { StreamInfo } from "@chill/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { needsCompat } from "./codecs";
+import { needsCompat, picksAudio } from "./codecs";
 
 describe("needsCompat", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -10,5 +10,23 @@ describe("needsCompat", () => {
     expect(needsCompat(s())).toBe(false);
     expect(needsCompat(s({ needsAudioPick: true }))).toBe(true);
     expect(needsCompat(s({ kind: "hls", needsAudioPick: true }))).toBe(false);
+  });
+
+  it("the TV switches tracks itself, if it lists them and can play the right one (D73)", () => {
+    const pick = s({ needsAudioPick: true, audioPick: { index: 1, languages: ["it", "en"] }, container: "mkv", audioCodec: "eac3" });
+    const on = (userAgent: string, video: object, truehd = "") => {
+      vi.stubGlobal("navigator", { userAgent });
+      vi.stubGlobal("document", { createElement: () => ({ canPlayType: (m: string) => (m.includes("mlpa") ? truehd : "probably"), ...video }) });
+    };
+    const tv = "Mozilla/5.0 (Web0S; Linux/SmartTV) Chrome/132.0.6834.207";
+    on(tv, { audioTracks: [] });
+    expect([picksAudio(pick), needsCompat(pick)]).toEqual([true, false]);
+    expect(picksAudio(s())).toBe(false);
+    expect(needsCompat({ ...pick, audioCodec: "truehd" })).toBe(true);
+    expect(needsCompat({ ...pick, audioPick: undefined as never })).toBe(true); // an older server
+    on(tv, {});
+    expect([picksAudio(pick), needsCompat(pick)]).toEqual([false, true]);
+    on("Mozilla/5.0 (Macintosh) Chrome/143 Safari", { audioTracks: [] });
+    expect([picksAudio(pick), needsCompat(pick)]).toEqual([false, true]);
   });
 });

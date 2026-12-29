@@ -196,14 +196,19 @@ A release can carry several languages. ffprobe records every audio track
 film's original language, else the household's, never a commentary (DECISIONS D70).
 When the file wouldn't start with it by itself:
 
-- **From put.io:** `StreamInfo.needsAudioPick` sends the player to the converted
-  stream (`services/compat.ts`), which maps the chosen track. A copy isn't offered
-  before its tracks have been read.
+- **On the TV:** the file plays as it is, muted, and the player switches to the track
+  once the film runs (`web/src/player/audioPick.ts`; never earlier, DECISIONS D73).
+  `StreamInfo.audioPick` gives the track's place and every track's language;
+  `matchTrack` finds it in the TV's own list, which leaves out what it can't decode.
+  Any doubt or failure: the converted stream, at the same spot.
+- **Elsewhere:** `StreamInfo.needsAudioPick` sends the player to the converted
+  stream (`services/compat.ts`), which maps the chosen track.
+- A put.io copy isn't offered before its tracks have been read.
 - **Copying home:** the mirror job rewrites the finished download with that track
   first and default (`remuxAudioFirst`: every stream copied, times unchanged), if
   admission control has room for both files. `remuxProblem` compares the result with
   the original (streams, HDR and Dolby Vision data, subtitle order, duration, size);
-  any difference keeps the untouched file, which then plays converted.
+  any difference keeps the untouched file, which then plays like a put.io copy.
 
 Alignment and subtitle sync listen to the chosen track too. Copies measured before
 tracks were recorded are measured again: at boot (home) or when opened (put.io).

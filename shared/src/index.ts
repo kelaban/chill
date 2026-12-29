@@ -171,13 +171,24 @@ export interface StreamInfo {
   audioChannels: number | null;
   /**
    * Played directly, the file starts with the wrong audio track (a dub, a
-   * commentary): use the server's converted stream, which carries the right one.
+   * commentary). The TV switches to the right one once the film runs (`audioPick`);
+   * others use the server's converted stream, which carries it.
    * `audioCodec` and `audioChannels` are the right track's.
    */
   needsAudioPick: boolean;
+  /** Which track that is; null when `needsAudioPick` is false. */
+  audioPick: AudioPick | null;
   subtitles: SubtitleTrack[];
   /** The track to start with for this profile, or null for none. */
   subtitleId: string | null;
+}
+
+/** One audio track of a file, with what it takes to find it in a device's own list. */
+export interface AudioPick {
+  /** Its place among the file's audio tracks. */
+  index: number;
+  /** The language of each of them, in file order (ISO 639-1 where there is one; null: untagged). */
+  languages: (string | null)[];
 }
 
 export interface SubtitleTrack {
