@@ -1,4 +1,4 @@
-import type { PlayStatus, StreamInfo, SubtitleTrack, UpgradeReady } from "@chill/shared";
+import type { AudioTrackDto, PlayStatus, StreamInfo, SubtitleTrack, UpgradeReady } from "@chill/shared";
 import { pause as pauseNav, resume as resumeNav } from "@noriginmedia/norigin-spatial-navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -10,7 +10,9 @@ import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
 import { isBack, isWebOs, KEY } from "../keys";
 import { audioIsSilent, needsCompat, picksAudio } from "../player/codecs";
-import { HandoffEngine } from "../player/handoff";
+import { HandoffEngine, matchSub } from "../player/handoff";
+import { subDetail, visibleSubs } from "../player/subtitleRows";
+import { TrackMenu, type MenuRow } from "../player/TrackMenu";
 import { THUMB_SCALE, Thumb } from "../player/trickplay";
 import type { TrickplayManifest } from "@chill/shared";
 
@@ -157,7 +159,9 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         // The track on screen was just synced (its URL changes): reload it with the new timing.
         const cur = engine.current?.subtitle;
         const resynced = cur && s.subtitles?.find((x) => x.id === cur.id && x.url !== cur.url);
-        if (resynced) engine.current?.setSubtitle(resynced);
+        // Or the list was made anew, and the same track has another id.
+        const renewed = cur && !s.subtitles?.some((x) => x.id === cur.id) ? matchSub(cur, s.subtitles ?? []) : null;
+        if (resynced ?? renewed) engine.current?.setSubtitle((resynced ?? renewed)!);
         const def = s.subtitles?.find((x) => x.id === s.subtitleId);
         if (def && !pickedSub.current && !engine.current?.subtitle) engine.current?.setSubtitle(def);
       });
@@ -189,13 +193,22 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   const [cues, setCues] = useState<string[]>([]);
   const [audio, setAudio] = useState({ codec: stream.audioCodec, channels: stream.audioChannels });
   const [path, setPath] = useState<PlaybackPath>("direct");
-  /** Index into [Off, ...subs] while the subtitle menu is open; null when closed. */
-  const [menu, setMenu] = useState<number | null>(null);
-  const menuRef = useRef<number | null>(null);
-  menuRef.current = menu;
+  const [audioTracks, setAudioTracks] = useState<AudioTrackDto[]>(stream.audioTracks ?? []);
+  const changingAudio = useRef(false);
+  /** The menu that's open: `at` is the highlighted row, `all` unfolds the other versions. */
+  const [menu, setMenu] = useState<{ kind: "audio" | "subtitles"; at: number; all: boolean } | null>(null);
+  const { shown, hidden } = visibleSubs(subs, curSub?.id ?? null, menu?.all ?? false);
+  const rows: MenuRow[] =
+    menu?.kind === "audio"
+      ? audioTracks.map((t) => ({ key: String(t.index), testId: `audio-option-${t.index}`, label: t.label, detail: describeAudio(t.codec, t.channels, "direct"), current: t.current, choose: () => void chooseAudio(t) }))
+      : [
+          { key: "off", testId: "subtitle-option-off", label: "Off", current: !curSub, choose: () => chooseSub(null) },
+          ...shown.map((t) => ({ key: t.id, testId: `subtitle-option-${t.id}`, label: t.label, detail: subDetail(t), current: curSub?.id === t.id, choose: () => chooseSub(t) })),
+          ...(hidden ? [{ key: "more", testId: "subtitle-more", label: `Other versions (${hidden})`, detail: "If these are out of step or incomplete", choose: () => setMenu((m) => m && { ...m, all: true }) }] : []),
+        ];
+  const menuRef = useRef({ menu, rows });
+  menuRef.current = { menu, rows };
   const subHold = useRef<{ at: number; presses: number; timer?: ReturnType<typeof setTimeout> }>({ at: 0, presses: 0 });
-  const subsRef = useRef(subs);
-  subsRef.current = subs;
 
   const report = useCallback(
     (event: "heartbeat" | "pause" | "seek" | "stop" | "end") => {
@@ -255,6 +268,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         setVariantId(to.variantId);
         setSubs(to.subtitles ?? []);
         setAudio({ codec: to.audioCodec, channels: to.audioChannels });
+        setAudioTracks(to.audioTracks ?? []);
         setPath(engine.current?.isCompat ? "compat" : "direct");
         report("heartbeat");
         void telemetry({ kind: "handoff", tmdbId, ...r });
@@ -420,24 +434,23 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         k.preventDefault();
         return;
       }
-      const m = menuRef.current;
-      if (m !== null) {
-        // Subtitle menu: Up/Down to move, OK to choose, Left/Right to shift the timing, Back to close.
-        const n = subsRef.current.length + 1;
-        if (k.key === "ArrowDown") setMenu((m + 1) % n);
-        else if (k.key === "ArrowUp") setMenu((m - 1 + n) % n);
-        else if (k.key === "Enter" || k.key === " ") chooseSub(m);
-        else if (k.key === "ArrowLeft") moveSub(-1);
-        else if (k.key === "ArrowRight") moveSub(1);
+      const { menu: m, rows } = menuRef.current;
+      if (m) {
+        // Up/Down to move, OK to choose, Back to close; Left/Right shift the subtitles' timing.
+        const n = Math.max(1, rows.length);
+        if (k.key === "ArrowDown") setMenu({ ...m, at: (m.at + 1) % n });
+        else if (k.key === "ArrowUp") setMenu({ ...m, at: (m.at - 1 + n) % n });
+        else if (k.key === "Enter" || k.key === " ") rows[m.at]?.choose();
+        else if (k.key === "ArrowLeft") m.kind === "subtitles" && moveSub(-1);
+        else if (k.key === "ArrowRight") m.kind === "subtitles" && moveSub(1);
         else if (isBack(k)) setMenu(null);
         else return;
         k.preventDefault();
         return;
       }
-      if (k.key === "ArrowDown") {
-        const cur = e.subtitle;
-        setMenu(cur ? Math.max(0, subsRef.current.findIndex((t) => t.id === cur.id) + 1) : 0);
-      } else if (pendingRef.current && isBack(k)) cancelScrub();
+      if (k.key === "ArrowDown") openMenu.current("subtitles");
+      else if (k.key === "ArrowUp") openMenu.current("audio");
+      else if (pendingRef.current && isBack(k)) cancelScrub();
       else if (pendingRef.current && (k.key === "Enter" || k.key === " ")) commitScrub();
       else if (isBack(k) || k.keyCode === KEY.STOP) {
         k.preventDefault();
@@ -488,13 +501,51 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     setPending(null);
   }
 
-  /** Choose item `i` of [Off, ...subs], show it, and remember it for this title. */
-  function chooseSub(i: number) {
+  /** Opens on what's playing now. */
+  const openMenu = useRef<(kind: "audio" | "subtitles") => void>(() => {});
+  openMenu.current = (kind) => {
+    const { shown } = visibleSubs(subs, curSub?.id ?? null, false);
+    const at = kind === "audio" ? audioTracks.findIndex((t) => t.current) : curSub ? shown.findIndex((t) => t.id === curSub.id) + 1 : 0;
+    setMenu({ kind, at: Math.max(0, at), all: false });
+    // The tracks may have been measured since the film started.
+    if (kind === "audio" && !audioTracks.length)
+      void api.playStatus(tmdbId).then((s) => s.stream?.variantId === engine.current?.variantId && setAudioTracks(s.stream?.audioTracks ?? []), () => {});
+  };
+
+  /** Play this audio track, here and from now on: the film reloads where it is. */
+  async function chooseAudio(t: AudioTrackDto) {
+    setMenu(null);
+    const e = engine.current;
+    if (!e || t.current || changingAudio.current) return;
+    changingAudio.current = true;
+    const from = e.variantId;
+    try {
+      setNote("Switching audio…");
+      let to: StreamInfo | undefined = await api.setAudio(tmdbId, from, t.index);
+      if (engine.current === e && e.variantId !== from) to = (await api.playStatus(tmdbId)).stream; // another copy took over meanwhile
+      if (engine.current !== e || !to || to.variantId !== e.variantId) return;
+      setAudioTracks(to.audioTracks);
+      setAudio({ codec: to.audioCodec, channels: to.audioChannels });
+      await e.changeAudio(to);
+      if (engine.current !== e) return;
+      setPath(e.isCompat ? "compat" : "direct");
+      const up = await api.upgrade(tmdbId, e.variantId).catch(() => null);
+      if (up && engine.current === e) void e.upgrade(up);
+    } catch {
+      setNote("Couldn't switch the audio.");
+      await new Promise((r) => setTimeout(r, 3000));
+    } finally {
+      changingAudio.current = false;
+      if (engine.current === e) setNote(null);
+    }
+  }
+
+  /** Show this subtitle (null = off), and remember it for this title. */
+  function chooseSub(t: SubtitleTrack | null) {
     pickedSub.current = true;
-    const t = i === 0 ? null : (subsRef.current[i - 1] ?? null);
     engine.current?.setSubtitle(t);
     setMenu(null);
-    void api.setSubtitle(tmdbId, t ? { language: t.language, forced: t.forced, sdh: t.sdh } : { language: null }).catch(() => {});
+    void api.setSubtitle(tmdbId, t ? { language: t.language, forced: t.forced, sdh: t.sdh, name: t.name } : { language: null }).catch(() => {});
   }
 
   /** Subtitles earlier (-1) or later (1): 0.2 s a press, faster while held. Saved for this copy once the presses stop. */
@@ -547,8 +598,23 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
             }}
           />
           <div className="mt-5 flex gap-8 text-xl text-white/70">
-            <span data-testid="subtitle-label">Subtitles: {curSub ? curSub.label : "Off"}</span>
-            <span className="text-white/40">↓ subtitles · OK pause · Back exit</span>
+            {(["audio", "subtitles"] as const).map((kind) => (
+              <button
+                key={kind}
+                data-testid={kind === "audio" ? "audio-button" : "subtitle-label"}
+                className={osd || !playing ? "pointer-events-auto hover:text-white" : ""}
+                tabIndex={-1}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  ev.currentTarget.blur(); // or OK would press it again
+                  if (menu?.kind === kind) setMenu(null);
+                  else openMenu.current(kind);
+                }}
+              >
+                {kind === "audio" ? `Audio: ${audioTracks.find((t) => t.current)?.label ?? "Default"}` : `Subtitles: ${curSub ? curSub.label : "Off"}`}
+              </button>
+            ))}
+            <span className="hidden text-white/40 lg:inline">↑ audio · ↓ subtitles · OK pause · Back exit</span>
           </div>
         </div>
       </div>
@@ -595,36 +661,29 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
           </div>
         </div>
       )}
-      {menu !== null && (
-        <div className="absolute bottom-40 right-16 z-30 w-[26rem] rounded-xl bg-black/85 p-4" onClick={(ev) => ev.stopPropagation()} data-testid="subtitle-menu">
-          <div className="mb-3 px-3 text-lg uppercase tracking-wider text-white/50">Subtitles</div>
-          {[null, ...subs].map((t, i) => (
-            <div
-              key={t?.id ?? "off"}
-              data-testid={`subtitle-option-${t ? t.id : "off"}`}
-              onMouseEnter={() => setMenu(i)}
-              onClick={() => chooseSub(i)}
-              className={`flex items-center justify-between rounded-lg px-4 py-3 text-2xl ${menu === i ? "bg-white text-black" : "text-white/85"}`}
-            >
-              <span>{t ? t.label : "Off"}</span>
-              {(t ? curSub?.id === t.id : !curSub) && <span aria-hidden>✓</span>}
-            </div>
-          ))}
-          {curSub && (
-            <div className="mt-3 flex items-center justify-between border-t border-white/15 px-2 pt-3 text-xl">
-              <button className="rounded-lg bg-white/15 px-4 py-2" onClick={() => moveSub(-1)} data-testid="subtitle-earlier">
+      {menu && (
+        <TrackMenu
+          title={menu.kind === "audio" ? "Audio" : "Subtitles"}
+          testId={menu.kind === "audio" ? "audio-menu" : "subtitle-menu"}
+          rows={rows}
+          at={menu.at}
+          onHover={(at) => setMenu((m) => m && { ...m, at })}
+          empty={menu.kind === "audio" ? (audioTracks.length ? null : "This copy's audio tracks aren't known yet.") : subs.length ? null : "No subtitles found for this copy."}
+        >
+          {menu.kind === "subtitles" && curSub && (
+            <div className="mt-1 flex items-center justify-between border-t border-white/15 px-2 pt-2 text-base lg:mt-3 lg:pt-3 lg:text-xl">
+              <button className="rounded-lg bg-white/15 px-3 py-1 lg:px-4 lg:py-2" onClick={() => moveSub(-1)} data-testid="subtitle-earlier">
                 ‹ Earlier
               </button>
               <span data-testid="subtitle-nudge" className="text-white/70">
                 {curSub.nudgeS ? `${curSub.nudgeS > 0 ? "+" : "−"}${Math.abs(curSub.nudgeS).toFixed(1)} s` : "In time"}
               </span>
-              <button className="rounded-lg bg-white/15 px-4 py-2" onClick={() => moveSub(1)} data-testid="subtitle-later">
+              <button className="rounded-lg bg-white/15 px-3 py-1 lg:px-4 lg:py-2" onClick={() => moveSub(1)} data-testid="subtitle-later">
                 Later ›
               </button>
             </div>
           )}
-          {subs.length === 0 && <div className="px-4 py-2 text-lg text-white/50">No subtitles found for this copy.</div>}
-        </div>
+        </TrackMenu>
       )}
       {note && <div className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/80 px-8 py-5 text-2xl">{note}</div>}
     </div>

@@ -1,6 +1,6 @@
-import type { AudioPick, StreamInfo, UpgradeReady } from "@chill/shared";
+import type { StreamInfo, UpgradeReady } from "@chill/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { matchTrack, Running, type PickFailure, type PickReport } from "./audioPick";
+import { matchTrack, Running, type AudioPick, type PickFailure, type PickReport } from "./audioPick";
 import { HandoffEngine } from "./handoff";
 
 const list = (...languages: string[]) => languages.map((language) => ({ language }));
@@ -164,7 +164,7 @@ class TvVideo extends EventTarget {
 }
 
 const film = (variantId: string, audioPick: AudioPick | null = ask(1, "it", "en")) =>
-  ({ variantId, url: `/${variantId}`, label: variantId, durationS: 7200, subtitles: [], needsAudioPick: !!audioPick, audioPick }) as unknown as StreamInfo;
+  ({ variantId, url: `/${variantId}`, label: variantId, durationS: 7200, subtitles: [], needsAudioPick: !!audioPick, audioTracks: audioPick?.languages.map((language, index) => ({ index, language, current: index === audioPick.index })) ?? [] }) as unknown as StreamInfo;
 const upgradeTo = (to: StreamInfo): UpgradeReady => ({ tmdbId: 1, fromVariantId: "fast", to, a: 1, b: 0, cutsFrom: [], scanned: null, mode: "natural-break", better: true });
 
 describe("the player on the TV, with a film that starts in the wrong language", () => {

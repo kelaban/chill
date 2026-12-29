@@ -21,6 +21,19 @@ export interface WantedAudio {
   original: string | null;
   /** The household's languages, best first. */
   languages: string[];
+  /** Picked by hand for this film (DECISIONS D74): wins over both. */
+  choice?: { track: AudioChoice; sameRelease: boolean } | null;
+}
+
+/** A track picked by hand, described so it can be found again: a copy at home may hold it in another place. */
+export interface AudioChoice {
+  language: string | null;
+  title: string | null;
+  codec: string;
+  channels: number | null;
+  commentary: boolean;
+  /** Its place among tracks that are otherwise alike. */
+  nth: number;
 }
 
 export interface AudioPlan {
@@ -55,6 +68,32 @@ export function audioLang(tag: string | null | undefined): string | null {
 /** The track players start with: the first one flagged default, else the first. */
 export const defaultAudio = (tracks: AudioTrack[]): AudioTrack | null => tracks.find((t) => t.default) ?? tracks[0] ?? null;
 
+const alike = (tracks: AudioTrack[], t: Omit<AudioChoice, "nth">): AudioTrack[] =>
+  tracks.filter((x) => x.codec === t.codec && x.channels === t.channels && x.title === t.title && audioLang(x.language) === audioLang(t.language));
+
+/** Can this track be told apart by what's said about it? If not, its place in the file matters. */
+export const isUnmistakable = (tracks: AudioTrack[], t: AudioTrack): boolean => alike(tracks, t).length === 1;
+
+export function audioChoice(tracks: AudioTrack[], index: number): AudioChoice | null {
+  const t = tracks.find((x) => x.index === index);
+  if (!t) return null;
+  return { language: t.language, title: t.title, codec: t.codec, channels: t.channels, commentary: t.commentary, nth: alike(tracks, t).indexOf(t) };
+}
+
+/**
+ * The track picked by hand, in this copy. On the same release, that very track;
+ * on another one, a track in the same language. null: this copy has none.
+ */
+export function chosenAudio(tracks: AudioTrack[], { track: c, sameRelease }: NonNullable<WantedAudio["choice"]>): AudioTrack | null {
+  if (sameRelease) {
+    const exact = alike(tracks, c)[c.nth];
+    if (exact) return exact;
+  }
+  const code = audioLang(c.language);
+  const xs = code ? tracks.filter((t) => audioLang(t.language) === code && t.commentary === c.commentary) : [];
+  return defaultAudio(xs);
+}
+
 /**
  * The film's original language, else the household's, never a commentary. null
  * leaves the file alone: no such track, or the one it starts with is untagged
@@ -80,7 +119,7 @@ export function pickAudio(tracks: AudioTrack[], want: WantedAudio): AudioTrack |
 export function planAudio(tracks: AudioTrack[] | undefined, want: WantedAudio): AudioPlan {
   if (!tracks?.length) return { track: null, reorder: false };
   const usual = defaultAudio(tracks);
-  const pick = pickAudio(tracks, want);
+  const pick = (want.choice && chosenAudio(tracks, want.choice)) || pickAudio(tracks, want);
   return { track: pick ?? usual, reorder: !!pick && (pick !== tracks[0] || pick !== usual) };
 }
 

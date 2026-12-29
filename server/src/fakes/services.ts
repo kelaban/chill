@@ -206,14 +206,14 @@ export function fakeChill(opts: { mediaUrl: (fileId: number) => string; latencyM
       const imdb = fakeDetail(movie.id)?.imdb_id ?? undefined;
       return SPECS.map((s) => ({
         id: `${movie.id}-${s.key}`,
-        rawTitle: `${movie.title.replace(/\W+/g, ".")}.${year + (s.yearDelta ?? 0)}.${s.resolution}.${s.quality}.${s.codec}-FAKE`,
+        rawTitle: `${movie.title.replace(/\W+/g, ".")}.${year + (s.yearDelta ?? 0)}.${s.resolution}.${s.quality}.${s.codec}-${FAKE_GROUP}`,
         indexer: "fake",
         link: `fake://${movie.id}/${s.key}`,
         imdbId: s.yearDelta ? undefined : imdb,
         seeders: s.seeders,
         peers: s.seeders * 2,
         sizeBytes: s.size,
-        info: { title: movie.title, year: year + (s.yearDelta ?? 0), resolution: s.resolution, quality: s.quality, source: s.source, codec: s.codec, hdr: s.hdr, audio: s.audio },
+        info: { title: movie.title, year: year + (s.yearDelta ?? 0), resolution: s.resolution, quality: s.quality, source: s.source, codec: s.codec, hdr: s.hdr, audio: s.audio, group: FAKE_GROUP },
       }));
     },
     async tvShows(source) {
@@ -268,6 +268,9 @@ interface FakeFile extends PutioFile {
   /** Real bytes served for this VIDEO file. */
   sample?: keyof Samples;
 }
+
+/** The release group behind every demo film. */
+const FAKE_GROUP = "FAKE";
 
 /** Demo title whose copies carry E-AC3 audio in MKV, like most real releases. */
 export const FAKE_EAC3_ID = 496243; // Parasite
@@ -391,12 +394,22 @@ export function fakePutio(opts: {
       return [
         { key: "en", language: "English", name: `${base}.en.srt`, source: "folder" },
         { key: "es", language: "Spanish", name: `${base}.es.srt`, source: "folder" },
+        // A popular film: put.io lists every match it finds, all "English".
+        ...(f.sample === "instantEac3"
+          ? [
+              { key: "en-os1", language: "English", name: "Parasite.2019.BluRay.x264-OTHER.srt", source: "opensubtitles" },
+              { key: "en-os2", language: "English", name: "Parasite.2019.WEB-DL.SDH.srt", source: "opensubtitles" },
+              { key: "en-os3", language: "English", name: `Parasite.2019.1080p.WEB-DL-${FAKE_GROUP}.srt`, source: "opensubtitles" },
+              { key: "en-mkv", language: "English", name: "English", source: "mkv" },
+            ]
+          : []),
       ];
     },
     async subtitleText(fid, key, format) {
       const f = st.files.find((x) => x.id === fid);
       if (!f?.sample) throw Object.assign(new Error(`put.io /files/${fid}/subtitles → HTTP 404`), { status: 404 });
-      return sampleSubtitles(key, SAMPLE_SECONDS, f.sample === "target" ? TARGET_LEAD_IN_S : 0, format);
+      const [lang, which] = key.split("-");
+      return sampleSubtitles(lang!, SAMPLE_SECONDS, f.sample === "target" ? TARGET_LEAD_IN_S : 0, format, which?.toUpperCase());
     },
     mediaPath(fid) {
       const f = st.files.find((x) => x.id === fid);

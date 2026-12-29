@@ -14,14 +14,14 @@ export const TARGET_LEAD_IN_S = 2.5;
 export interface Samples {
   instant: string;
   target: string;
-  /** Like `instant`, but MKV with E-AC3 5.1 audio — what most real releases look like, and what desktop Chrome can't decode. */
+  /** Like `instant`, but MKV with Korean E-AC3 5.1 audio and an English dub (another noise) — what most real releases look like, and what desktop Chrome can't decode. */
   instantEac3: string;
 }
 
 export async function ensureSamples(dir: string, seconds = SAMPLE_SECONDS): Promise<Samples> {
   fs.mkdirSync(dir, { recursive: true });
   // v2: the target copy carries an embedded English subtitle track (mov_text).
-  const out = { instant: path.join(dir, `instant-${seconds}.mp4`), target: path.join(dir, `target-v2-${seconds}.mp4`), instantEac3: path.join(dir, `instant-eac3-${seconds}.mkv`) };
+  const out = { instant: path.join(dir, `instant-${seconds}.mp4`), target: path.join(dir, `target-v2-${seconds}.mp4`), instantEac3: path.join(dir, `instant-eac3-v2-${seconds}.mkv`) };
   if (fs.existsSync(out.instant) && fs.existsSync(out.target) && fs.existsSync(out.instantEac3)) return out;
 
   const film = path.join(dir, "film.wav");
@@ -53,8 +53,12 @@ export async function ensureSamples(dir: string, seconds = SAMPLE_SECONDS): Prom
     "-map", "[v]", "-map", "[a]", "-map", "4:s", ...enc, "-b:v", "1500k",
     "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", out.target,
   ]);
-  // Same picture, E-AC3 5.1 audio in MKV.
-  await runProcess("ffmpeg", ["-y", "-v", "error", "-i", out.instant, "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-c:a", "eac3", "-ac", "6", "-b:a", "384k", out.instantEac3]);
+  // Same picture, E-AC3 5.1 audio in MKV, plus a dub.
+  await runProcess("ffmpeg", [
+    "-y", "-v", "error", "-i", out.instant, "-f", "lavfi", "-i", `anoisesrc=d=${seconds}:c=brown:r=48000:a=0.25:seed=5`,
+    "-map", "0:v", "-map", "0:a", "-map", "1:a", "-c:v", "copy", "-c:a:0", "eac3", "-ac:a:0", "6", "-b:a:0", "384k", "-c:a:1", "aac", "-ac:a:1", "2",
+    "-metadata:s:a:0", "language=kor", "-metadata:s:a:1", "language=eng", "-disposition:a:0", "default", "-disposition:a:1", "0", out.instantEac3,
+  ]);
   return out;
 }
 

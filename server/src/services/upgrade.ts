@@ -104,7 +104,7 @@ export function pendingUpgrade(ctx: Ctx, tmdbId: number, playingVariantId: strin
   const up = JSON.parse(raw) as UpgradeReady;
   const [from, to] = [variant(ctx, playingVariantId), variant(ctx, up.to.variantId)];
   if (up.fromVariantId !== playingVariantId || !to || (from && !mayReplace(ctx, from, to))) return null;
-  return up;
+  return { ...up, to: streamInfo(ctx, to, 1) }; // its tracks, or the audio choice, may have changed since
 }
 
 export function registerUpgradeJobs(ctx: Ctx) {

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { SubtitleTrack } from "@chill/shared";
 import { newId, type Ctx } from "../context.js";
 import { isSidecarOf, stemOf } from "../domain/naming.js";
-import { factsFromName, langName, normalizeLang, parseCues, pickSubtitle, toVtt, type Remembered } from "../domain/subtitles.js";
+import { factsFromName, langName, listSubtitles, namesGroup, normalizeLang, originLabel, parseCues, pickSubtitle, toVtt, type Remembered } from "../domain/subtitles.js";
 import { extractPcm, extractSubtitle, runProcess, type Probe } from "../media/ffmpeg.js";
 import { OS_HASH_CHUNK, openSubtitlesHash, pickExternal, speechEnvelope, syncToSpeech } from "../domain/subsync.js";
 import { cached } from "../db.js";
@@ -28,6 +28,9 @@ interface Row {
   sdh: number;
   codec: string | null;
   rank: number;
+  name: string | null;
+  origin: string | null;
+  pos?: number;
   sync_scale?: number | null;
   sync_shift?: number | null;
   sync_state?: "synced" | "hash" | "unsure" | null;
@@ -42,17 +45,18 @@ function label(language: string | null, forced: boolean, sdh: boolean, hint?: st
 }
 
 function rowsFor(ctx: Ctx, variantId: string): Row[] {
-  return ctx.db.prepare("SELECT * FROM subtitles WHERE variant_id = ? ORDER BY rank, language, forced, sdh, id").all(variantId) as Row[];
+  return ctx.db.prepare("SELECT * FROM subtitles WHERE variant_id = ? ORDER BY rank, pos, id").all(variantId) as Row[];
 }
 
 // The URL changes once an open-source file is synced, so the player fetches the synced text.
-const toDto = (r: Row): SubtitleTrack => ({
-  id: r.id, language: r.language, label: r.label, forced: !!r.forced, sdh: !!r.sdh, nudgeS: r.nudge_s ?? 0,
+const toDto = (r: Row & { alternative: boolean }): SubtitleTrack => ({
+  id: r.id, language: r.language, label: r.label, name: r.name, origin: originLabel(r.origin), alternative: r.alternative, forced: !!r.forced, sdh: !!r.sdh, nudgeS: r.nudge_s ?? 0,
   url: `/api/subtitles/${r.id}.vtt${r.source === "opensubtitles" && r.sync_state ? `?sync=${r.sync_state}` : ""}`,
 });
 
 export function tracksFor(ctx: Ctx, variantId: string): SubtitleTrack[] {
-  return rowsFor(ctx, variantId).map(toDto);
+  const original = ctx.db.prepare("SELECT original_language FROM titles WHERE tmdb_id = (SELECT tmdb_id FROM variants WHERE id = ?)").pluck().get(variantId) as string | null | undefined;
+  return listSubtitles(rowsFor(ctx, variantId), [PREFERRED_LANGUAGE, normalizeLang(original ?? null)]).map(toDto);
 }
 
 /** Find (and record) a copy's subtitle tracks. Runs once per copy. */
@@ -87,8 +91,12 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
     for (const s of list) {
       const named = factsFromName(s.name);
       const language = normalizeLang(s.language) ?? named.language;
-      found.push({ source: "putio", ref: s.key, language, label: label(language, named.forced, named.sdh, s.language), forced: named.forced ? 1 : 0, sdh: named.sdh ? 1 : 0, codec: null, rank: SOURCE_RANK[s.source] ?? 3 });
+      found.push({ source: "putio", ref: s.key, language, label: label(language, named.forced, named.sdh, s.language), forced: named.forced ? 1 : 0, sdh: named.sdh ? 1 : 0, codec: null, rank: SOURCE_RANK[s.source] ?? 3, name: s.name === s.key ? null : s.name.split("/").pop()!, origin: s.source });
     }
+    // Timed for this very release, by the look of its name: ahead of others from the same source.
+    const group = releaseFacts(ctx, v).group;
+    const fits = (r: { name: string | null }) => (namesGroup(r.name, group) ? 0 : 1);
+    found.sort((a, b) => a.rank - b.rank || fits(a) - fits(b));
   } else if (v.location === "local" && v.local_path) {
     const abs = path.join(ctx.cfg.libraryDir, v.local_path);
     const dir = path.dirname(abs);
@@ -96,15 +104,18 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
     for (const f of await fs.promises.readdir(dir).catch(() => [] as string[])) {
       if (!isSidecarOf(f, stem)) continue;
       const facts = factsFromName(f.slice(stem.length));
-      found.push({ source: "sidecar", ref: path.relative(ctx.cfg.libraryDir, path.join(dir, f)), language: facts.language, label: label(facts.language, facts.forced, facts.sdh), forced: facts.forced ? 1 : 0, sdh: facts.sdh ? 1 : 0, codec: path.extname(f).slice(1).toLowerCase(), rank: 0 });
+      const ref = path.relative(ctx.cfg.libraryDir, path.join(dir, f));
+      const from = ctx.db.prepare("SELECT name, origin, pos FROM sidecar_origin WHERE path = ?").get(ref) as { name: string | null; origin: string | null; pos: number } | undefined;
+      found.push({ source: "sidecar", ref, name: from?.name ?? null, origin: from?.origin ?? null, pos: from?.pos ?? -1, language: facts.language, label: label(facts.language, facts.forced, facts.sdh), forced: facts.forced ? 1 : 0, sdh: facts.sdh ? 1 : 0, codec: path.extname(f).slice(1).toLowerCase(), rank: 0 });
     }
+    found.sort((a, b) => a.pos! - b.pos! || a.ref.localeCompare(b.ref, "en", { numeric: true }));
     const probe = v.probe_json ? (JSON.parse(v.probe_json) as Partial<Probe>) : null;
     for (const s of probe?.subtitles ?? []) {
       if (!s.text) continue; // image subtitles (PGS/VobSub) can't become WebVTT
       const language = normalizeLang(s.language);
       // Skip an embedded track that duplicates a sidecar we already have.
       if (found.some((x) => x.source === "sidecar" && x.language === language && !!x.forced === s.forced && !!x.sdh === s.sdh)) continue;
-      found.push({ source: "embedded", ref: String(s.index), language, label: label(language, s.forced, s.sdh, s.title), forced: s.forced ? 1 : 0, sdh: s.sdh ? 1 : 0, codec: s.codec, rank: 1 });
+      found.push({ source: "embedded", ref: String(s.index), language, label: label(language, s.forced, s.sdh, s.title), forced: s.forced ? 1 : 0, sdh: s.sdh ? 1 : 0, codec: s.codec, rank: 1, name: s.title, origin: "mkv" });
     }
   }
 
@@ -114,18 +125,18 @@ export async function discover(ctx: Ctx, v: VariantRow): Promise<void> {
   if (!found.some((f) => f.language === PREFERRED_LANGUAGE)) {
     external = await findExternal(ctx, v).catch((err) => (log.warn("open subtitles unavailable", { variant: v.id, err: String(err) }), null));
     if (external)
-      found.push({ source: "opensubtitles", ref: external.url, language: PREFERRED_LANGUAGE, label: `${langName(PREFERRED_LANGUAGE)} · OpenSubtitles`, forced: 0, sdh: 0, codec: "srt", rank: 9 });
+      found.push({ source: "opensubtitles", ref: external.url, language: PREFERRED_LANGUAGE, label: `${langName(PREFERRED_LANGUAGE)} · OpenSubtitles`, forced: 0, sdh: 0, codec: "srt", rank: 9, name: null, origin: "opensubtitles" });
   }
 
   const ids: { id: string; source: string }[] = [];
   const kept = new Map(rowsFor(ctx, v.id).map((r) => [`${r.source}:${r.ref}`, r.nudge_s ?? 0])); // asked again: same file, same timing
   ctx.db.transaction(() => {
     ctx.db.prepare("DELETE FROM subtitles WHERE variant_id = ?").run(v.id);
-    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at, sync_state, sync_scale, sync_shift, nudge_s) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    for (const f of found) {
+    const ins = ctx.db.prepare("INSERT INTO subtitles (id, variant_id, source, ref, language, label, forced, sdh, codec, rank, created_at, sync_state, sync_scale, sync_shift, nudge_s, name, origin, pos) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    for (const [pos, f] of found.entries()) {
       const id = newId("s");
       const hash = f.source === "opensubtitles" && external?.hashMatch;
-      ins.run(id, v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now(), hash ? "hash" : null, hash ? 1 : null, hash ? 0 : null, kept.get(`${f.source}:${f.ref}`) ?? 0);
+      ins.run(id, v.id, f.source, f.ref, f.language, f.label, f.forced, f.sdh, f.codec, f.rank, ctx.clock.now(), hash ? "hash" : null, hash ? 1 : null, hash ? 0 : null, kept.get(`${f.source}:${f.ref}`) ?? 0, f.name, f.origin, pos);
       ids.push({ id, source: f.source });
     }
     ctx.db.prepare("UPDATE variants SET subs_checked_at = ? WHERE id = ?").run(ctx.clock.now(), v.id);
@@ -231,20 +242,20 @@ function sameRelease(ctx: Ctx, variantId: string): Row[] {
 export const PREFERRED_LANGUAGE = "en";
 
 export function rememberedChoice(ctx: Ctx, profileId: number, tmdbId: number): Remembered | undefined {
-  const r = ctx.db.prepare("SELECT language, forced, sdh FROM subtitle_choice WHERE profile_id = ? AND tmdb_id = ?").get(profileId, tmdbId) as
-    | { language: string | null; forced: number; sdh: number }
+  const r = ctx.db.prepare("SELECT language, forced, sdh, name FROM subtitle_choice WHERE profile_id = ? AND tmdb_id = ?").get(profileId, tmdbId) as
+    | { language: string | null; forced: number; sdh: number; name: string | null }
     | undefined;
   if (!r) return undefined;
-  return r.language ? { language: r.language, forced: !!r.forced, sdh: !!r.sdh } : null;
+  return r.language || r.name ? { language: r.language, forced: !!r.forced, sdh: !!r.sdh, name: r.name } : null;
 }
 
-export function saveChoice(ctx: Ctx, profileId: number, tmdbId: number, choice: { language: string | null; forced?: boolean; sdh?: boolean }) {
+export function saveChoice(ctx: Ctx, profileId: number, tmdbId: number, choice: { language: string | null; forced?: boolean; sdh?: boolean; name?: string | null }) {
   ctx.db
     .prepare(
-      `INSERT INTO subtitle_choice (profile_id, tmdb_id, language, forced, sdh, updated_at) VALUES (?,?,?,?,?,?)
-       ON CONFLICT(profile_id, tmdb_id) DO UPDATE SET language = excluded.language, forced = excluded.forced, sdh = excluded.sdh, updated_at = excluded.updated_at`,
+      `INSERT INTO subtitle_choice (profile_id, tmdb_id, language, forced, sdh, name, updated_at) VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(profile_id, tmdb_id) DO UPDATE SET language = excluded.language, forced = excluded.forced, sdh = excluded.sdh, name = excluded.name, updated_at = excluded.updated_at`,
     )
-    .run(profileId, tmdbId, normalizeLang(choice.language) ?? null, choice.forced ? 1 : 0, choice.sdh ? 1 : 0, ctx.clock.now());
+    .run(profileId, tmdbId, normalizeLang(choice.language) ?? null, choice.forced ? 1 : 0, choice.sdh ? 1 : 0, choice.name ?? null, ctx.clock.now());
 }
 
 /** Which track starts on for this profile and copy (null = off). */
@@ -253,34 +264,50 @@ export function defaultSubtitle(ctx: Ctx, profileId: number, v: Pick<VariantRow,
   if (!rows.length) return null;
   const original = ctx.db.prepare("SELECT original_language FROM titles WHERE tmdb_id = ?").pluck().get(v.tmdb_id) as string | null | undefined;
   const pick = pickSubtitle(
-    rows.map((r) => ({ id: r.id, language: r.language, forced: !!r.forced, sdh: !!r.sdh, rank: r.rank })),
+    rows.map((r, i) => ({ id: r.id, language: r.language, forced: !!r.forced, sdh: !!r.sdh, rank: i, name: r.name })),
     { originalLanguage: normalizeLang(original ?? null), preferred: PREFERRED_LANGUAGE, remembered: rememberedChoice(ctx, profileId, v.tmdb_id) },
   );
   return pick?.id ?? null;
 }
 
+const SIDECARS_PER_KIND = 3;
+const MAX_SIDECARS = 8;
+
 /**
  * Before a put.io copy is cleaned up, save its useful subtitles next to the
  * home copy as Plex-style sidecars (`<video stem>.<lang>[.forced][.sdh].srt`).
  * Only the household's language and the film's original language — a handful
- * of small requests, not the whole list.
+ * of small requests, not the whole list: the likeliest few of each kind, and any
+ * a viewer picked.
  */
 export async function saveSidecars(ctx: Ctx, putioVariant: VariantRow, localRelPath: string): Promise<number> {
   await discover(ctx, putioVariant).catch(() => {});
   const original = normalizeLang((ctx.db.prepare("SELECT original_language FROM titles WHERE tmdb_id = ?").pluck().get(putioVariant.tmdb_id) as string | null) ?? null);
   const wanted = new Set([PREFERRED_LANGUAGE, original].filter(Boolean));
-  const rows = rowsFor(ctx, putioVariant.id).filter((r) => r.source === "putio" && r.language && wanted.has(r.language)).slice(0, 6);
+  const rows = rowsFor(ctx, putioVariant.id).filter((r) => r.source === "putio" && r.language && wanted.has(r.language));
+  const picked = new Set(ctx.db.prepare("SELECT name FROM subtitle_choice WHERE tmdb_id = ? AND name IS NOT NULL").pluck().all(putioVariant.tmdb_id) as string[]);
+  const isPicked = (r: Row) => r.name !== null && picked.has(r.name);
+  const kinds = new Map<string, number>();
+  const keep = rows
+    .filter((r) => {
+      const n = (kinds.get(r.label) ?? 0) + 1;
+      kinds.set(r.label, n);
+      return n <= SIDECARS_PER_KIND || isPicked(r);
+    })
+    .sort((a, b) => Number(isPicked(b)) - Number(isPicked(a)))
+    .slice(0, MAX_SIDECARS);
   const abs = path.join(ctx.cfg.libraryDir, localRelPath);
   const stem = stemOf(abs);
   const used = new Set<string>();
   let saved = 0;
-  for (const r of rows) {
+  for (const r of keep) {
     let name = `${stem}.${r.language}${r.forced ? ".forced" : ""}${r.sdh ? ".sdh" : ""}`;
     for (let i = 2; used.has(name); i++) name = `${stem}.${r.language}${r.forced ? ".forced" : ""}${r.sdh ? ".sdh" : ""}.${i}`;
     used.add(name);
     try {
       const srt = await ctx.svc.putio.subtitleText(putioVariant.putio_file_id!, r.ref, "srt");
       await fs.promises.writeFile(`${name}.srt`, srt);
+      ctx.db.prepare("INSERT OR REPLACE INTO sidecar_origin (path, name, origin, pos) VALUES (?,?,?,?)").run(path.relative(ctx.cfg.libraryDir, `${name}.srt`), r.name, r.origin, r.pos ?? 0);
       saved++;
     } catch (err) {
       log.warn("could not save subtitle home", { variant: putioVariant.id, err });
@@ -292,6 +319,7 @@ export async function saveSidecars(ctx: Ctx, putioVariant: VariantRow, localRelP
 /** Forget a copy's tracks (on eviction). */
 export async function forgetSubtitles(ctx: Ctx, variantId: string): Promise<void> {
   for (const r of rowsFor(ctx, variantId)) await fs.promises.rm(cacheFile(ctx, r.id), { force: true });
+  ctx.db.prepare("DELETE FROM sidecar_origin WHERE path IN (SELECT ref FROM subtitles WHERE variant_id = ? AND source = 'sidecar')").run(variantId);
   ctx.db.prepare("DELETE FROM subtitles WHERE variant_id = ?").run(variantId);
 }
 
@@ -325,11 +353,16 @@ async function findExternal(ctx: Ctx, v: VariantRow): Promise<{ url: string; has
   if (v.location === "local" && v.local_path) q.hash = await fileHash(path.join(ctx.cfg.libraryDir, v.local_path)).catch(() => undefined);
   const key = `subs:list:${q.imdbId}:${q.episode ? `${q.episode.season}x${q.episode.episode}` : ""}:${q.hash?.hash ?? ""}`;
   const list = await cached(ctx.db, key, 24 * 3_600_000, ctx.clock.now(), () => subs.list(q!));
-  const rel = v.release_id ? (ctx.db.prepare("SELECT info_json FROM releases WHERE id = ? AND tmdb_id = ?").pluck().get(v.release_id, v.tmdb_id) as string | null | undefined) : null;
-  const info = rel ? (JSON.parse(rel) as { group?: string; quality?: string }) : {};
+  const info = releaseFacts(ctx, v);
   const probe = v.probe_json ? (JSON.parse(v.probe_json) as Partial<Probe>) : null;
   const pick = pickExternal(list, PREFERRED_LANGUAGE, { group: info.group ?? null, quality: info.quality ?? null, fps: probe?.fps ?? null });
   return pick ? { url: pick.url, hashMatch: pick.hashMatch } : null;
+}
+
+/** The copy's release group and source, as chill.institute parsed them. */
+function releaseFacts(ctx: Ctx, v: VariantRow): { group?: string; quality?: string } {
+  const rel = v.release_id ? (ctx.db.prepare("SELECT info_json FROM releases WHERE id = ? AND tmdb_id = ?").pluck().get(v.release_id, v.tmdb_id) as string | null | undefined) : null;
+  return rel ? (JSON.parse(rel) as { group?: string; quality?: string }) : {};
 }
 
 async function fileHash(abs: string): Promise<{ hash: string; size: number }> {

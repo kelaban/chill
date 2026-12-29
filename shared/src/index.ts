@@ -171,24 +171,29 @@ export interface StreamInfo {
   audioChannels: number | null;
   /**
    * Played directly, the file starts with the wrong audio track (a dub, a
-   * commentary). The TV switches to the right one once the film runs (`audioPick`);
+   * commentary). The TV switches to the right one once the film runs;
    * others use the server's converted stream, which carries it.
    * `audioCodec` and `audioChannels` are the right track's.
    */
   needsAudioPick: boolean;
-  /** Which track that is; null when `needsAudioPick` is false. */
-  audioPick: AudioPick | null;
+  /** The file's audio tracks, in order; empty while they aren't known yet. */
+  audioTracks: AudioTrackDto[];
   subtitles: SubtitleTrack[];
   /** The track to start with for this profile, or null for none. */
   subtitleId: string | null;
 }
 
-/** One audio track of a file, with what it takes to find it in a device's own list. */
-export interface AudioPick {
+export interface AudioTrackDto {
   /** Its place among the file's audio tracks. */
   index: number;
-  /** The language of each of them, in file order (ISO 639-1 where there is one; null: untagged). */
-  languages: (string | null)[];
+  /** "English", "Russian · Commentary", or "Unknown language". */
+  label: string;
+  /** ISO 639-1 where there is one; null: untagged. */
+  language: string | null;
+  codec: string | null;
+  channels: number | null;
+  /** The one that should play. */
+  current: boolean;
 }
 
 export interface SubtitleTrack {
@@ -196,6 +201,12 @@ export interface SubtitleTrack {
   /** ISO 639-1, or null if unknown. */
   language: string | null;
   label: string;
+  /** The file's or track's own name, when it has one: tells apart files that are otherwise alike. */
+  name: string | null;
+  /** Where it came from: "Inside the film file", "OpenSubtitles", … */
+  origin: string | null;
+  /** Another version of one listed before it (same language and kind). */
+  alternative: boolean;
   forced: boolean;
   sdh: boolean;
   /** Seconds the viewer moved it by hand (positive = later); the player adds it. */

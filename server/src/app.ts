@@ -8,7 +8,8 @@ import type { Ctx } from "./context.js";
 import { isWatched } from "./domain/playback.js";
 import { log } from "./log.js";
 import { addToQueue, queueItems, removeFromQueue } from "./services/queue.js";
-import { cancel, play, playStatus } from "./services/acquirer.js";
+import { cancel, play, playStatus, streamInfo } from "./services/acquirer.js";
+import { saveAudioChoice } from "./services/audio.js";
 import * as catalog from "./services/catalog.js";
 import { contentTypeFor, mediaInput } from "./services/media.js";
 import { availability, ranking } from "./services/releases.js";
@@ -257,6 +258,15 @@ export function createApp(ctx: Ctx) {
     }
   });
 
+  // ---- audio
+  /** Play this track of this copy, and its like in the film's other copies, from now on. Answers with the copy as it now plays. */
+  app.post("/api/titles/:id/audio", async (c) => {
+    const { variantId, index } = await c.req.json<{ variantId: string; index: number }>();
+    const v = variant(ctx, variantId);
+    if (!v || v.tmdb_id !== Number(c.req.param("id")) || !saveAudioChoice(ctx, v, index)) return c.json({ error: "no such audio track" }, 404);
+    return c.json(streamInfo(ctx, v, profileOf(c)));
+  });
+
   // ---- subtitles
   app.get("/api/subtitles/:file", async (c) => {
     const id = c.req.param("file").replace(/\.vtt$/, "");
@@ -273,7 +283,7 @@ export function createApp(ctx: Ctx) {
   });
   /** Remember a profile's subtitle choice for a title; language null = off. */
   app.post("/api/titles/:id/subtitle", async (c) => {
-    const b = await c.req.json<{ language: string | null; forced?: boolean; sdh?: boolean }>();
+    const b = await c.req.json<{ language: string | null; forced?: boolean; sdh?: boolean; name?: string | null }>();
     saveChoice(ctx, profileOf(c), Number(c.req.param("id")), b);
     return c.json({ ok: true });
   });

@@ -1,5 +1,6 @@
 import type { StreamInfo } from "@chill/shared";
 import { isWebOs } from "../keys";
+import { askedTrack } from "./audioPick";
 
 // What can *this* device decode? Asked of the browser with canPlayType, which
 // is honest about codecs it can't decode (desktop Chrome: AC3/E-AC3/DTS → "").
@@ -45,7 +46,7 @@ export function needsCompat(s: StreamInfo): boolean {
  * measured (DECISIONS D73). Whether it can play the track is still `needsCompat`'s question.
  */
 export function picksAudio(s: StreamInfo): boolean {
-  return s.kind === "file" && s.needsAudioPick && !!s.audioPick && isWebOs() && "audioTracks" in probe();
+  return s.kind === "file" && s.needsAudioPick && !!askedTrack(s) && isWebOs() && "audioTracks" in probe();
 }
 
 /** Chrome/Edge expose decoded byte counters; elsewhere this returns null (unknown). */

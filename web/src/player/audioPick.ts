@@ -1,10 +1,24 @@
-import type { AudioPick } from "@chill/shared";
+import type { StreamInfo } from "@chill/shared";
 
 // Switching the audio track on the TV (DECISIONS D73). A film that would start with a
 // dub plays muted until it is really running, then the right track is chosen and the
 // sound comes on. Measured on the G3: chosen before playback starts, E-AC3 stayed
 // silent in 2 of 4 openings although `enabled` said otherwise; ~300 ms after `playing`
 // it always worked.
+
+/** The track that should play, with what it takes to find it in the TV's own list. */
+export interface AudioPick {
+  /** Its place among the file's audio tracks. */
+  index: number;
+  /** The language of each of them, in file order (null: untagged). */
+  languages: (string | null)[];
+}
+
+export function askedTrack(s: StreamInfo): AudioPick | null {
+  const tracks = s.audioTracks ?? []; // an older server doesn't say
+  const index = tracks.findIndex((t) => t.current);
+  return index < 0 ? null : { index, languages: tracks.map((t) => t.language) };
+}
 
 /** What the TV gives for a track: `language` is two letters there ("it"), label and kind are empty. */
 export interface ListedTrack {

@@ -7,7 +7,7 @@ import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
 import { PermanentError } from "../jobs.js";
 import { log } from "../log.js";
-import { audioPick, audioPlan, saveProbe } from "./audio.js";
+import { audioPlan, audioTracks, saveProbe } from "./audio.js";
 import { ensureTitle, watchState } from "./catalog.js";
 import { deviceCaps, qualityProfile, ranking, releaseById, searchReleases } from "./releases.js";
 import { defaultSubtitle, discover as discoverSubtitles, subtitlesNeedCheck, tracksFor } from "./subtitles.js";
@@ -91,7 +91,7 @@ export function streamInfo(ctx: Ctx, v: VariantRow, profileId: number): StreamIn
     videoCodec: normalizeCodec(v.video_codec),
     container: normalizeContainer(v.container),
     needsAudioPick: audio.reorder,
-    audioPick: audioPick(v, audio),
+    audioTracks: audioTracks(v, audio),
     audioChannels: audio.track ? audio.track.channels : v.probe_json ? ((JSON.parse(v.probe_json) as { audioChannels?: number | null }).audioChannels ?? null) : null,
     subtitles: tracksFor(ctx, v.id),
     subtitleId: defaultSubtitle(ctx, profileId, v),
@@ -461,7 +461,7 @@ export function registerAcquireJobs(ctx: Ctx) {
       const { mediaInput } = await import("./media.js");
       const { probe } = await import("../media/ffmpeg.js");
       const p = await Promise.race([probe(await mediaInput(ctx, variant(ctx, vid)!)), new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
-      if (p) saveProbe(ctx, { id: vid, tmdb_id: a.tmdb_id }, p);
+      if (p) saveProbe(ctx, { id: vid, tmdb_id: a.tmdb_id, release_id: a.release_id }, p);
     } catch (err) {
       log.warn("probe before ready failed", { variant: vid, err });
     }

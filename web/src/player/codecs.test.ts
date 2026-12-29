@@ -13,7 +13,7 @@ describe("needsCompat", () => {
   });
 
   it("the TV switches tracks itself, if it lists them and can play the right one (D73)", () => {
-    const pick = s({ needsAudioPick: true, audioPick: { index: 1, languages: ["it", "en"] }, container: "mkv", audioCodec: "eac3" });
+    const pick = s({ needsAudioPick: true, audioTracks: [{ language: "it" }, { language: "en", current: true }] as never, container: "mkv", audioCodec: "eac3" });
     const on = (userAgent: string, video: object, truehd = "") => {
       vi.stubGlobal("navigator", { userAgent });
       vi.stubGlobal("document", { createElement: () => ({ canPlayType: (m: string) => (m.includes("mlpa") ? truehd : "probably"), ...video }) });
@@ -23,7 +23,7 @@ describe("needsCompat", () => {
     expect([picksAudio(pick), needsCompat(pick)]).toEqual([true, false]);
     expect(picksAudio(s())).toBe(false);
     expect(needsCompat({ ...pick, audioCodec: "truehd" })).toBe(true);
-    expect(needsCompat({ ...pick, audioPick: undefined as never })).toBe(true); // an older server
+    expect(needsCompat({ ...pick, audioTracks: undefined as never })).toBe(true); // an older server
     on(tv, {});
     expect([picksAudio(pick), needsCompat(pick)]).toEqual([false, true]);
     on("Mozilla/5.0 (Macintosh) Chrome/143 Safari", { audioTracks: [] });

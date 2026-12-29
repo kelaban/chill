@@ -22,7 +22,6 @@
   protocol so Stremio's LG-store app is a second way onto the TV (no Developer
   Mode). Loses the seamless upgrade; keeps browse, Play and resume. Reference:
   chill-institute/chill-stremio (MIT).
-- **Audio track picker** (Phase 4). (Scrub previews and the subtitles picker are built.)
 - **Subtitles, round two:** (open subtitles + sync to speech: built, D57) Whisper-generated subtitles as a last resort; the official OpenSubtitles API (needs a key) for more hash matches;
   burn-in or OCR for image-only (PGS) subtitles; prefer releases that carry
   English subtitles for foreign films; a per-profile subtitle language.
