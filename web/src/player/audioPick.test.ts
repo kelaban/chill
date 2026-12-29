@@ -412,11 +412,13 @@ describe("the player on the TV, with a film that starts in the wrong language", 
       const el = v();
       const loads = vi.spyOn(el, "src", "set");
       expect(on.at(-1)).toBe(0);
-      expect(await engine.changeAudio(english)).toBe(true);
+      void engine.changeAudio(english);
+      await wait(0);
+      expect(loads).not.toHaveBeenCalled();
       expect(on.at(-1)).toBe(0); // not yet
       expect(await since(1500)).toEqual(["it", "en"]); // no silence either: the sound was fine
       expect(on.at(-1)).toBe(1);
-      await engine.changeAudio(italian);
+      void engine.changeAudio(italian);
       expect(await since(1500)).toEqual(["en", "it"]);
       expect(on.at(-1)).toBe(0);
       expect(loads).not.toHaveBeenCalled();
