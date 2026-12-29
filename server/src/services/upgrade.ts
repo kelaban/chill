@@ -4,7 +4,7 @@ import { alignFromWindows, type AlignmentResult } from "../domain/align.js";
 import { decideHandoffMode } from "../domain/playback.js";
 import { detectCuts, extractPcm } from "../media/ffmpeg.js";
 import { log } from "../log.js";
-import { streamInfo } from "./acquirer.js";
+import { mayReplace, streamInfo } from "./acquirer.js";
 import { measuredAudioPlan } from "./audio.js";
 import { mediaInput } from "./media.js";
 import { variant, type VariantRow } from "./storage.js";
@@ -57,7 +57,7 @@ export function playhead(ctx: Ctx, fromVariantId: string): number {
 export async function prepareUpgrade(ctx: Ctx, fromId: string, toId: string, atS?: number): Promise<UpgradeReady | null> {
   const from = variant(ctx, fromId);
   const to = variant(ctx, toId);
-  if (!from || !to) return null;
+  if (!from || !to || !mayReplace(ctx, from, to)) return null;
   const al = await align(ctx, from, to);
   const now = atS ?? playhead(ctx, fromId);
   const sameDynamicRange = from.dynamic_range === to.dynamic_range;
@@ -102,7 +102,8 @@ export function pendingUpgrade(ctx: Ctx, tmdbId: number, playingVariantId: strin
   const raw = ctx.db.prepare("SELECT value_json FROM settings WHERE key = ?").pluck().get(`upgrade:${tmdbId}`) as string | undefined;
   if (!raw) return null;
   const up = JSON.parse(raw) as UpgradeReady;
-  if (up.fromVariantId !== playingVariantId || !variant(ctx, up.to.variantId)) return null;
+  const [from, to] = [variant(ctx, playingVariantId), variant(ctx, up.to.variantId)];
+  if (up.fromVariantId !== playingVariantId || !to || (from && !mayReplace(ctx, from, to))) return null;
   return up;
 }
 

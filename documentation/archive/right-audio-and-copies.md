@@ -1,3 +1,5 @@
+> Completed 2026-12-28 — all three shipped as planned. Not tried on the TV, with real put.io files, or with the server's ffmpeg 5.1.
+
 # The right audio, and copies that don't get in each other's way
 
 On 2026-12-28 *The Invite* (English) played in Italian on the TV. Three faults, one commit each:

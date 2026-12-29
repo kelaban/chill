@@ -16,6 +16,7 @@ import { fakeServices, type FakePutio } from "../src/fakes/services.js";
 import { setLogSink } from "../src/log.js";
 import { extractPcm, fileFacts, probe, remuxAudioFirst, runProcess } from "../src/media/ffmpeg.js";
 import { backfillAudio } from "../src/services/audio.js";
+import { pendingUpgrade, prepareUpgrade } from "../src/services/upgrade.js";
 import { fixedGate } from "../src/adapters/catalogGate.js";
 import { CHILL_SEARCH_BUDGET_MS, home, person, searchPeople, watchOn } from "../src/services/catalog.js";
 
@@ -927,6 +928,86 @@ describe("two copies of a film at home (D71)", () => {
     expect(there()).toBe(true);
     await evict("v_p2");
     expect(there()).toBe(false);
+  });
+});
+
+describe("a fast copy that arrives after the better one (D72)", () => {
+  type Row = { id: string; location: string; quality: string; superseded_by: string | null };
+  const rows = (id: number) => ctx.db.prepare("SELECT id, location, quality, superseded_by FROM variants WHERE tmdb_id = ? ORDER BY created_at, rowid").all(id) as Row[];
+  const mirrored = (variantId: string) => ctx.db.prepare("SELECT COUNT(*) FROM jobs WHERE type = 'mirror.download' AND json_extract(payload_json, '$.variantId') = ?").pluck().get(variantId);
+
+  it("isn't copied home or offered as an upgrade, and leaves put.io", async () => {
+    const ID = 152601;
+    await api("POST", `/api/titles/${ID}/play`);
+    await advance(2000);
+    const slow = (ctx.svc.putio as FakePutio).state().transfers.find((x) => x.name === `${ID}.1080hdr`)!;
+    slow.durationMs = 60_000;
+    await advance(40_000);
+    const [home] = rows(ID).filter((v) => v.location === "local");
+    expect(home).toMatchObject({ quality: "target" });
+    const watching = () => api("POST", "/api/progress", { profileId: 1, tmdbId: ID, variantId: home!.id, positionS: 10, durationS: 60, event: "heartbeat" });
+    await watching();
+    events.length = 0;
+    await advance(19_000);
+    await watching();
+    await advance(10_000);
+    const fast = ctx.db.prepare("SELECT variant_id AS id, reason FROM storage_events WHERE tier = 'putio' AND action = 'evict' ORDER BY storage_events.id DESC LIMIT 1").get() as { id: string; reason: string };
+    expect(ctx.db.prepare("SELECT state FROM acquisitions WHERE tmdb_id = ? AND tier = 'instant'").pluck().get(ID)).toBe("ready"); // it did arrive
+    expect(fast).toMatchObject({ reason: "superseded" });
+    expect(mirrored(fast.id)).toBe(0);
+    expect(rows(ID)).toEqual([home]);
+    expect(events.filter((e) => e.type === "upgrade")).toEqual([]);
+    await api("POST", "/api/progress", { profileId: 1, tmdbId: ID, variantId: home!.id, positionS: 30, durationS: 60, event: "stop" });
+  });
+
+  /** A put.io copy of `id`, as if it had just arrived. */
+  async function arrive(id: number, vid: string, fileId: number, quality: "instant" | "target", dr = "HDR10") {
+    const p = ctx.svc.putio as FakePutio;
+    p.state().files.push({ id: fileId, name: `${vid}.mp4`, size: 5e9, fileType: "VIDEO", parentId: await p.ensureFolder(ctx.cfg.putioFolder), sample: quality === "target" ? "target" : "instant" });
+    ctx.db
+      .prepare("INSERT INTO variants (id, tmdb_id, location, quality, release_id, putio_file_id, size_bytes, resolution, dynamic_range, label, duration_s, ready, created_at) VALUES (?, ?, 'putio', ?, ?, ?, 5e9, 2160, ?, ?, 60, 1, ?)")
+      .run(vid, id, quality, `rel-${vid}`, fileId, dr, vid, t);
+  }
+  const locals = (id: number) => rows(id).filter((v) => v.location === "local");
+
+  it("the copy job looks again: before it starts, and when the download is done", async () => {
+    const ID = 324857;
+    await arrive(ID, "v_fast1", 778001, "instant");
+    await arrive(ID, "v_best1", 778002, "target");
+    const p = ctx.svc.putio as FakePutio;
+    const real = p.downloadUrl;
+    const fetched: number[] = [];
+    p.downloadUrl = async (id) => (fetched.push(id), real(id));
+    ctx.jobs.enqueue("mirror.download", { variantId: "v_fast1" });
+    await advance(3000);
+    p.downloadUrl = real;
+    expect(fetched).not.toContain(778001); // never even started
+    expect(locals(ID)).toEqual([]);
+
+    const LATE = 862;
+    await arrive(LATE, "v_fast2", 778003, "instant");
+    p.downloadUrl = async (id) => {
+      p.downloadUrl = real;
+      await arrive(LATE, "v_best2", 778004, "target"); // while the fast one downloads
+      return real(id);
+    };
+    ctx.jobs.enqueue("mirror.download", { variantId: "v_fast2" });
+    await advance(5000);
+    expect(p.downloadUrl).toBe(real);
+    expect(locals(LATE)).toEqual([]);
+    expect(rows(LATE).map((v) => v.id)).toEqual(["v_best2"]); // the fast one is gone from put.io too
+    expect(fs.readdirSync(path.join(ctx.cfg.libraryDir, ".partial"))).toEqual([]);
+  });
+
+  it("a lower-quality copy is never an upgrade, even one prepared earlier", async () => {
+    const ID = 872585;
+    await arrive(ID, "v_best3", 778005, "target");
+    await arrive(ID, "v_fast3", 778006, "instant", "DV");
+    expect(await prepareUpgrade(ctx, "v_best3", "v_fast3")).toBeNull();
+    const up = await prepareUpgrade(ctx, "v_fast3", "v_best3");
+    expect(up).toMatchObject({ better: true, to: { variantId: "v_best3" } });
+    ctx.db.prepare("UPDATE settings SET value_json = ? WHERE key = ?").run(JSON.stringify({ ...up, fromVariantId: "v_best3", to: { ...up!.to, variantId: "v_fast3" } }), `upgrade:${ID}`);
+    expect(pendingUpgrade(ctx, ID, "v_best3")).toBeNull();
   });
 });
 

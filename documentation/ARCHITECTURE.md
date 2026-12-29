@@ -135,6 +135,11 @@ file path — only `last_variant_id` as a hint.
 3. If the title is playing, the server prepares a **seamless upgrade** (below) and
    pushes it to the player over SSE. No prompt; the player switches on its own.
 
+A fast copy is copied home only when no better one is ready or on its way; the copy job
+checks again when it starts and when its download ends. `compareCopies`
+(`domain/playback.ts`) says which of two copies is better, and a worse one is never
+offered to the player (DECISIONS D72).
+
 ### Seamless upgrade
 
 The goal: the viewer can't tell the moment it happened, other than the picture

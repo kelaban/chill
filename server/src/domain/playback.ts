@@ -20,6 +20,29 @@ export function selectVariant(variants: PlayableVariant[]): PlayableVariant | nu
   return [...ready].sort((a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id))[0] ?? null;
 }
 
+export interface CopyFacts {
+  quality: "instant" | "target";
+  resolution: number | null;
+  dynamicRange: DynamicRange;
+  /** An AI upscale is below any real copy, whatever its resolution. */
+  upscaled: boolean;
+}
+
+/**
+ * Which of two copies of a film is the better one: above 0 for `a`, below for `b`,
+ * 0 for neither. At the same resolution the upgrade beats the fast copy whatever
+ * their picture types: it was chosen for its bitrate, and it's what plays.
+ */
+export function compareCopies(a: CopyFacts, b: CopyFacts): number {
+  const dr = { SDR: 0, HDR10: 1, DV: 2 } as const;
+  return (
+    Number(b.upscaled) - Number(a.upscaled) ||
+    (a.resolution ?? 0) - (b.resolution ?? 0) ||
+    Number(a.quality === "target") - Number(b.quality === "target") ||
+    dr[a.dynamicRange] - dr[b.dynamicRange]
+  );
+}
+
 export interface Alignment {
   a: number;
   b: number;

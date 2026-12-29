@@ -6,7 +6,7 @@ import { episodeRow, isEpisode } from "./shows.js";
 import { planAudio, remuxProblem, type AudioTrack } from "../domain/audio.js";
 import { fileFacts, probe, remuxAudioFirst } from "../media/ffmpeg.js";
 import { log } from "../log.js";
-import { queueUpgradeIfPlaying, supersedeLower } from "./acquirer.js";
+import { betterCopy, queueUpgradeIfPlaying, supersedeLower } from "./acquirer.js";
 import { wantedAudio } from "./audio.js";
 import { download } from "./downloader.js";
 import { discover as discoverSubtitles, saveSidecars } from "./subtitles.js";
@@ -49,6 +49,16 @@ export function registerMirrorJobs(ctx: Ctx) {
     const t = ctx.db.prepare("SELECT title, year FROM titles WHERE tmdb_id = ?").get(v.tmdb_id) as { title: string; year: number | null } | undefined;
     const already = ctx.db.prepare("SELECT 1 FROM variants WHERE location = 'local' AND tmdb_id = ? AND release_id IS ?").get(v.tmdb_id, v.release_id);
     if (already) return;
+    // This job may have waited, for room or behind another copy: is it still wanted?
+    const outdone = (): boolean => {
+      const better = betterCopy(ctx, v);
+      if (!better) return false;
+      supersedeLower(ctx, v.tmdb_id, better.id);
+      ctx.jobs.enqueue("storage.cleanup", {}, { dedupeKey: "storage.cleanup", delayMs: 1000 });
+      log.info("not copied home: a better copy is ready", { tmdbId: v.tmdb_id, variant: v.id, better: better.id });
+      return true;
+    };
+    if (outdone()) return;
 
     const room = await admitAndMakeRoom(ctx, "local", v.size_bytes, v.tmdb_id, v.id);
     if (!room.ok) {
@@ -78,6 +88,8 @@ export function registerMirrorJobs(ctx: Ctx) {
         }
       },
     });
+
+    if (outdone()) return void (await fs.promises.rm(partial, { force: true })); // it arrived during the download
 
     // Verify: it must probe, and match the put.io copy's *measured* duration
     // within 2% (the catalog runtime is only an estimate, so never compare to it).

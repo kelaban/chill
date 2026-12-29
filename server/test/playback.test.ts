@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { alignFromWindows, crossCorrelate, fitLinear } from "../src/domain/align.js";
 import { isSidecarOf, libraryPath, uniquePath } from "../src/domain/naming.js";
-import { alignmentBetween, composeAlignment, decideHandoffMode, isWatched, mapPosition, nextCut, type PlayableVariant, selectVariant } from "../src/domain/playback.js";
+import { compareCopies, alignmentBetween, composeAlignment, decideHandoffMode, isWatched, mapPosition, nextCut, type PlayableVariant, selectVariant } from "../src/domain/playback.js";
 
 const pv = (id: string, o: Partial<PlayableVariant>): PlayableVariant => ({
   id, tier: "putio", quality: "instant", resolution: 1080, dynamicRange: "SDR", durationS: 6000, ready: true, superseded: false, ...o,
@@ -157,6 +157,21 @@ describe("alignmentBetween: mapping a copy's time onto another's", () => {
     const m = composeAlignment({ a: 1.04, b: -3 }, { a: 0.99, b: 7 });
     expect(m.a * 50 + m.b).toBeCloseTo(0.99 * (1.04 * 50 - 3) + 7, 9);
   });
+});
+
+describe("which copy is better (D72)", () => {
+  const c = (quality: "instant" | "target", resolution: number, dynamicRange: "SDR" | "HDR10" | "DV" = "HDR10", upscaled = false) => ({ quality, resolution, dynamicRange, upscaled });
+  it.each([
+    ["resolution first", c("target", 2160), c("instant", 1080, "DV")],
+    ["The Invite: the upgrade over a fast copy of the same resolution", c("target", 2160), c("instant", 2160)],
+    ["…even when the fast one has Dolby Vision", c("target", 2160, "HDR10"), c("instant", 2160, "DV")],
+    ["Dolby Vision between two upgrades", c("target", 2160, "DV"), c("target", 2160, "HDR10")],
+    ["any real copy over an upscale", c("instant", 720, "SDR"), c("target", 2160, "SDR", true)],
+  ])("%s", (_, better, worse) => {
+    expect(compareCopies(better, worse)).toBeGreaterThan(0);
+    expect(compareCopies(worse, better)).toBeLessThan(0);
+  });
+  it("neither, for the same quality", () => expect(compareCopies(c("target", 2160), c("target", 2160))).toBe(0));
 });
 
 describe("each home copy has a name of its own (D71)", () => {

@@ -1,7 +1,7 @@
 import type { PlayStatus, StreamInfo } from "@chill/shared";
 import type { PutioFile } from "../adapters/types.js";
 import { newId, putioFolder, type Ctx } from "../context.js";
-import { mapPosition, selectVariant, type PlayableVariant } from "../domain/playback.js";
+import { compareCopies, mapPosition, selectVariant, type PlayableVariant } from "../domain/playback.js";
 import { isUpscaled, needsUpgrade, planUpgradeRace, type Scored } from "../domain/ranker.js";
 import { factsOf, releaseLabel, type Release } from "../domain/release.js";
 import { releaseService } from "../domain/services.js";
@@ -186,6 +186,18 @@ function upscaledCopy(ctx: Ctx, v: VariantRow): boolean {
   const rel = v.release_id ? releaseById(ctx, v.tmdb_id, v.release_id) : null;
   return !!rel && isUpscaled(rel);
 }
+
+/** Above 0 when `a` is the better copy of the film, below when `b` is. */
+function compare(ctx: Ctx, a: VariantRow, b: VariantRow): number {
+  const facts = (v: VariantRow) => ({ quality: v.quality, resolution: v.resolution, dynamicRange: v.dynamic_range, upscaled: upscaledCopy(ctx, v) });
+  return compareCopies(facts(a), facts(b));
+}
+
+/** A better copy that's ready, on put.io or at home: then `v` isn't worth copying home (D72). */
+export const betterCopy = (ctx: Ctx, v: VariantRow): VariantRow | undefined => variantsFor(ctx, v.tmdb_id).find((o) => o.id !== v.id && o.ready && compare(ctx, o, v) > 0);
+
+/** May `to` be offered to someone watching `from`? Never a lower-quality copy. */
+export const mayReplace = (ctx: Ctx, from: VariantRow, to: VariantRow): boolean => compare(ctx, to, from) >= 0;
 
 const activeTarget = (ctx: Ctx, tmdbId: number) =>
   ctx.db.prepare(`SELECT * FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(tmdbId) as AcqRow | undefined;
@@ -472,9 +484,14 @@ export function registerAcquireJobs(ctx: Ctx) {
       queueUpgradeIfPlaying(ctx, a.tmdb_id, vid);
       ctx.jobs.enqueue("mirror.download", { variantId: vid }, { dedupeKey: `mirror:${vid}` });
     } else {
-      const target = ctx.db.prepare(`SELECT 1 FROM acquisitions WHERE tmdb_id = ? AND tier = 'target' AND state IN ${ACTIVE}`).get(a.tmdb_id);
-      // No upgrade coming? Then this copy is the keeper: mirror it home.
-      if (!target) ctx.jobs.enqueue("mirror.download", { variantId: vid }, { dedupeKey: `mirror:${vid}` });
+      const better = betterCopy(ctx, variant(ctx, vid)!);
+      if (better) {
+        // The upgrade got here first: this copy has nothing left to do.
+        supersedeLower(ctx, a.tmdb_id, better.id);
+        ctx.jobs.enqueue("storage.cleanup", {}, { dedupeKey: "storage.cleanup", delayMs: 1000 });
+      }
+      // No upgrade here or coming? Then this copy is the keeper: mirror it home.
+      else if (!activeTarget(ctx, a.tmdb_id)) ctx.jobs.enqueue("mirror.download", { variantId: vid }, { dedupeKey: `mirror:${vid}` });
     }
     publish(ctx, a.tmdb_id);
     publishStorage(ctx);
@@ -551,11 +568,10 @@ async function upgradeBackup(ctx: Ctx, a: AcqRow): Promise<Scored | null> {
 export function supersedeLower(ctx: Ctx, tmdbId: number, vid: string) {
   const nv = variant(ctx, vid);
   if (!nv) return;
-  // An AI upscale is below any real copy, whatever its resolution.
-  const rank = (v: VariantRow) => (upscaledCopy(ctx, v) ? -1 : (v.resolution ?? 0) * 10 + ({ SDR: 0, HDR10: 1, DV: 2 } as const)[v.dynamic_range]);
   for (const v of variantsFor(ctx, tmdbId)) {
     if (v.id === vid || v.superseded_by) continue;
-    const lower = rank(v) < rank(nv) || (rank(v) === rank(nv) && v.quality === "instant" && nv.quality === "target") || (rank(v) === rank(nv) && v.release_id === nv.release_id && v.location === "putio" && nv.location === "local");
+    const d = compare(ctx, nv, v);
+    const lower = d > 0 || (d === 0 && v.release_id === nv.release_id && v.location === "putio" && nv.location === "local");
     if (lower) ctx.db.prepare("UPDATE variants SET superseded_by = ? WHERE id = ?").run(vid, v.id);
   }
 }
@@ -563,7 +579,8 @@ export function supersedeLower(ctx: Ctx, tmdbId: number, vid: string) {
 /** If someone is watching this title right now, prepare a seamless switch to `toVariantId`. */
 export function queueUpgradeIfPlaying(ctx: Ctx, tmdbId: number, toVariantId: string) {
   const playing = variantsFor(ctx, tmdbId).find((v) => v.id !== toVariantId && isPlaying(ctx, v));
-  if (playing) ctx.jobs.enqueue("upgrade.prepare", { fromVariantId: playing.id, toVariantId }, { dedupeKey: `upgrade:${playing.id}:${toVariantId}` });
+  const to = variant(ctx, toVariantId);
+  if (playing && to && mayReplace(ctx, playing, to)) ctx.jobs.enqueue("upgrade.prepare", { fromVariantId: playing.id, toVariantId }, { dedupeKey: `upgrade:${playing.id}:${toVariantId}` });
 }
 
 /** "2160p HDR10 WEB-DL · 16.4 GB" → "2160p HDR10 WEB-DL · 16.4 GB · Netflix" when the release names its service. */
