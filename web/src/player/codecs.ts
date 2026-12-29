@@ -42,12 +42,14 @@ export function needsCompat(s: StreamInfo): boolean {
 }
 
 /**
- * Does the player switch this file to the right audio track itself? Only the TV, where it's
+ * Can the player switch this file between its audio tracks itself? Only the TV, where it's
  * measured (DECISIONS D73). Whether it can play the track is still `needsCompat`'s question.
  */
-export function picksAudio(s: StreamInfo): boolean {
-  return s.kind === "file" && s.needsAudioPick && !!askedTrack(s) && isWebOs() && "audioTracks" in probe();
+export function switchesAudio(s: StreamInfo): boolean {
+  return s.kind === "file" && !!askedTrack(s) && isWebOs() && "audioTracks" in probe();
 }
+/** Must it, because the file starts with the wrong one? */
+export const picksAudio = (s: StreamInfo): boolean => s.needsAudioPick && switchesAudio(s);
 
 /** Chrome/Edge expose decoded byte counters; elsewhere this returns null (unknown). */
 export function audioIsSilent(v: HTMLVideoElement): boolean | null {

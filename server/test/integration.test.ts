@@ -867,6 +867,8 @@ describe("a release that starts in the wrong language (D70)", () => {
     expect(await pick(s.variantId, 0)).toMatchObject({ needsAudioPick: false, audioCodec: "ac3" }); // it's what the file starts with
     expect(await heard(s.variantId)).toBeLessThan(0.3);
     expect(await pick(s.variantId, 2)).toMatchObject({ needsAudioPick: true });
+    expect((await api<NonNullable<PlayStatus["stream"]>>("GET", `/api/stream/${s.variantId}/info`)).audioTracks.map((t) => t.current)).toEqual([false, false, true]);
+    expect((await fetch(`${base}/api/stream/nope/info`)).status).toBe(404);
     const bad = await fetch(`${base}/api/titles/${ID}/audio`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ variantId: s.variantId, index: 7 }) });
     expect(bad.status).toBe(404);
 

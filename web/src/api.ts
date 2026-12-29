@@ -64,6 +64,7 @@ export const api = {
   setSubtitle: (id: number, choice: { language: string | null; forced?: boolean; sdh?: boolean; name?: string | null }) => req("POST", `/api/titles/${id}/subtitle`, choice),
   /** Play another audio track of this copy, for good; answers with the copy as it now plays. */
   setAudio: (id: number, variantId: string, index: number) => req<StreamInfo>("POST", `/api/titles/${id}/audio`, { variantId, index }),
+  streamInfo: (variantId: string) => req<StreamInfo>("GET", `/api/stream/${encodeURIComponent(variantId)}/info`),
   removeFromList: (id: number) => req("DELETE", `/api/my-list/${id}`),
   storage: () => req<StorageReport>("GET", "/api/storage"),
   shows: () => req<{ rows: Row[] }>("GET", "/api/shows"),

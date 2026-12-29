@@ -202,6 +202,11 @@ export function createApp(ctx: Ctx) {
 
   // Repackaged stream for players that can't decode the file's audio/container.
   // ---- scrub previews
+  /** A copy as it plays now: its audio choice may have changed since the player heard of it. */
+  app.get("/api/stream/:variantId/info", (c) => {
+    const v = variant(ctx, c.req.param("variantId"));
+    return v ? c.json(streamInfo(ctx, v, profileOf(c))) : c.json({ error: "not found" }, 404);
+  });
   app.get("/api/stream/:variantId/trickplay", (c) => {
     const m = manifestFor(ctx, c.req.param("variantId"));
     return m ? c.json(m) : c.json({ error: "no previews yet" }, 404);

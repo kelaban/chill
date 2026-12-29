@@ -31,7 +31,9 @@ export interface EngineEvents {
   /** The device paused the film by itself: nobody asked. */
   onSelfPaused?(): void;
   /** The right audio track was chosen, or couldn't be and the converted stream took over (`isCompat`). */
-  onAudioPick?(r: PickReport & { variantId: string; positionS: number }): void;
+  onAudioPick?(r: PickReport & { variantId: string; positionS: number; manual: boolean }): void;
+  /** The audio track that is really playing (`AudioTrackDto.index`); null while none is, or it isn't known. */
+  onAudioTrack?(index: number | null): void;
   onDebug?(msg: string): void;
   /** The subtitle now showing changed (null = none). */
   onSubtitle?(track: SubtitleTrack | null): void;
@@ -115,6 +117,8 @@ export interface EngineOptions {
   needsCompat?: (s: StreamInfo) => boolean;
   /** Must this stream be switched to the right audio track once it runs (DECISIONS D73)? */
   picksAudio?: (s: StreamInfo) => boolean;
+  /** Can this device switch this file between its audio tracks while it plays? */
+  switchesAudio?: (s: StreamInfo) => boolean;
   /**
    * The LG TV (measured on the G3, DECISIONS D60): giving a second <video> a
    * source pauses the first, seeks land on the keyframe before the target, and
@@ -201,6 +205,11 @@ export class HandoffEngine {
   private cancelPick: (() => void) | null = null;
   /** Copies whose track couldn't be chosen: they play converted from then on. */
   private unpickable = new Set<string>();
+  /** The newest load wins: an older one, still waiting for something, must not touch the film. */
+  private loadSeq = 0;
+  private loadKind: "direct" | "compat" | "hls" = "direct";
+  /** A better copy is taking over at a pause or skip. */
+  private swapping = false;
 
   constructor(
     private container: HTMLElement,
@@ -272,36 +281,50 @@ export class HandoffEngine {
     this.cancelPick = null;
   }
   /** Choose the right audio track of the copy playing directly now, if it needs that, and turn the sound on. */
-  private pickAudio() {
+  private pickAudio(manual = false) {
     const s = this.stream;
     const asked = s && askedTrack(s);
     if (!asked || this.compat || this.hls) return;
     const v = this.active;
-    this.setSound(v, s);
-    if (!v.muted) return;
+    if (manual) {
+      this.stopPick();
+      if (v.paused) v.muted = true; // or the old track is heard for a moment when it plays on
+    } else {
+      this.setSound(v, s);
+      if (!v.muted) return;
+      this.ev.onAudioTrack?.(null);
+    }
     this.cancelPick = pickTrack(v, asked, (r) => {
-      const report = { ...r, variantId: s.variantId, positionS: Math.round(this.now() * 100) / 100 };
+      const report = { ...r, manual, variantId: s.variantId, positionS: Math.round(this.now() * 100) / 100 };
       if (!r.failed) {
         this.cancelPick = null;
         v.muted = false;
+        this.ev.onAudioTrack?.(this.askedIndex);
         this.ev.onAudioPick?.(report);
         return;
       }
-      this.ev.onDebug?.(`audio track not chosen (${r.failed}): switching to the converted stream`);
-      this.unpickable.add(s.variantId);
+      this.ev.onDebug?.(`audio track not chosen (${r.failed}): loading it another way`);
       this.busy = true; // a pause now mustn't start a copy switch halfway through
-      void this.switchToCompat()
+      if (s.needsAudioPick) this.unpickable.add(s.variantId);
+      // The file starts with it: a plain reload will do. Otherwise the converted stream.
+      void (s.needsAudioPick ? this.switchToCompat() : this.load(s, this.now(), !v.paused))
         .then(() => true, () => false)
         .then((ok) => {
           this.busy = false;
           if (this.destroyed) return;
           this.ev.onAudioPick?.(report);
           if (!ok) this.ev.onError?.(this.active.error, this.variantId);
-          else if (!this.wanted) this.active.pause(); // paused while it loaded
         });
     });
   }
-  /** Still muted, waiting for the right audio track? */
+  private get askedIndex(): number | null {
+    return this.stream?.audioTracks?.find((t) => t.current)?.index ?? null;
+  }
+  /** This copy plays converted because its tracks couldn't be switched here: choosing one again tries again. */
+  get gaveUpOnTracks(): boolean {
+    return this.unpickable.has(this.variantId);
+  }
+  /** Still waiting for the right audio track? */
   get pickingAudio(): boolean {
     return !!this.cancelPick;
   }
@@ -455,16 +478,19 @@ export class HandoffEngine {
   }
 
   /** Run a load; the film's position reads `atS` until it's there (never a passing 0, which would be saved as progress). */
-  private async loading(atS: number, autoplay: boolean, run: () => Promise<void>): Promise<void> {
+  private async loading(kind: "direct" | "compat", atS: number, autoplay: boolean, run: (stale: () => boolean) => Promise<void>): Promise<void> {
+    const load = ++this.loadSeq;
+    this.loadKind = kind;
     this.generation++;
     this.cancelPick?.(); // that film is going; `setSound` clears it once the new one is set
+    this.ev.onAudioTrack?.(null);
     this.dropSeek();
     const seq = this.seekSeq;
     this.seekTarget = atS;
     this.wanted = autoplay;
     this.loads++;
     try {
-      await run();
+      await run(() => load !== this.loadSeq);
       if (seq === this.seekSeq) this.seekTarget = null;
     } finally {
       this.loads--;
@@ -477,7 +503,7 @@ export class HandoffEngine {
   }
 
   private loadDirect(stream: StreamInfo, startAtS: number, autoplay: boolean): Promise<void> {
-    return this.loading(startAtS, autoplay, async () => {
+    return this.loading("direct", startAtS, autoplay, async (stale) => {
     this.stream = stream;
     this.dropHls();
     this.offset = 0;
@@ -487,15 +513,18 @@ export class HandoffEngine {
     v.src = stream.url;
     this.pickAudio();
     await once(v, "loadedmetadata", this.metaTimeoutMs);
+    if (stale()) return;
     if (startAtS > 0) {
       v.currentTime = startAtS;
       await once(v, "seeked", Math.min(20_000, this.metaTimeoutMs)).catch((err) => {
         if (this.metaTimeoutMs < 60_000) throw err; // recovering: this copy doesn't play here, try the next thing
       });
     }
+    if (stale()) return;
     this.trackFrames(v);
     this.applySubtitle(v, this.sub, 0);
-    if (autoplay) await v.play().catch(() => this.ev.onPlaying?.(false));
+    if (!this.cancelPick) this.ev.onAudioTrack?.(this.askedIndex);
+    if (autoplay && this.wanted) await v.play().catch(() => this.ev.onPlaying?.(false));
     });
   }
 
@@ -505,31 +534,37 @@ export class HandoffEngine {
    * us where, so positions stay exact.
    */
   async loadCompat(stream: StreamInfo, atS: number, autoplay = true): Promise<void> {
-    return this.loading(atS, autoplay, async () => {
+    return this.loading("compat", atS, autoplay, async (stale) => {
     this.stream = stream;
     this.dropHls();
     const v = this.active;
-    const { start, url } = await fetch(`/api/stream/${encodeURIComponent(stream.variantId)}/compat-start?t=${Math.max(0, atS).toFixed(3)}${this.opts.tv ? "&format=ts" : ""}`)
+    const from = await fetch(`/api/stream/${encodeURIComponent(stream.variantId)}/compat-start?t=${Math.max(0, atS).toFixed(3)}${this.opts.tv ? "&format=ts" : ""}`)
       .then((res) => res.json() as Promise<{ start: number; url: string }>)
       .catch((err) => {
+        if (stale()) return null;
         this.stopPick();
         v.muted = false; // the film may play on without it: never in silence
         throw err;
       });
+    if (!from || stale() || this.destroyed) return;
+    const { start, url } = from;
     this.offset = start;
     this.compat = true;
     this.setSound(v, stream);
     v.muted = false; // it carries the right track
     v.src = url;
     await once(v, "loadedmetadata", this.metaTimeoutMs);
+    if (stale()) return;
     const into = atS - start;
     if (into > 0.2 && !this.opts.tv) {
       v.currentTime = into;
       await once(v, "seeked").catch(() => {});
     }
     this.ev.onDebug?.(`compat stream from ${start.toFixed(2)} s`);
+    if (stale()) return;
     this.applySubtitle(v, this.sub, start); // cue times shifted onto the compat clock
-    if (autoplay) await v.play().catch(() => this.ev.onPlaying?.(false));
+    this.ev.onAudioTrack?.(this.askedIndex);
+    if (autoplay && this.wanted) await v.play().catch(() => this.ev.onPlaying?.(false));
     });
   }
 
@@ -596,20 +631,42 @@ export class HandoffEngine {
     await this.loadCompat(this.stream, at, playing);
   }
 
-  /** Same copy, same moment, with the audio track picked by hand: `stream` is the copy as it now plays. */
-  async changeAudio(stream: StreamInfo): Promise<void> {
-    if (stream.variantId !== this.variantId || this.swap) return;
+  /** The playing copy's tracks are known by now. If it starts with the right one, that's what is playing. */
+  learnTracks(stream: StreamInfo) {
+    if (stream.variantId !== this.variantId || stream.needsAudioPick || this.loadKind !== "direct" || !this.stream) return;
+    this.stream = { ...this.stream, audioTracks: stream.audioTracks };
+    this.ev.onAudioTrack?.(this.askedIndex);
+  }
+
+  /**
+   * Same copy, same moment, with the audio track picked by hand: `stream` is the copy as it
+   * now plays. Where the device can, it switches in the playing file (once that runs: see
+   * `onAudioTrack`); elsewhere the copy loads again. False: another copy plays by now.
+   */
+  async changeAudio(stream: StreamInfo): Promise<boolean> {
+    while (this.swapping && !this.destroyed) await new Promise((r) => setTimeout(r, 50));
+    if (this.destroyed || stream.variantId !== this.variantId) return false;
     this.pending = this.naturalBreak = null; // described with the old track: ask again
+    this.unpickable.delete(stream.variantId);
+    if (this.loadKind === "direct" && !this.needsCompat(stream) && this.opts.switchesAudio?.(stream)) {
+      this.stream = stream;
+      this.pickAudio(true);
+      return true;
+    }
     await this.load(stream, this.now(), this.wanted);
+    return this.variantId === stream.variantId;
   }
 
   /** Last resort: put.io's HLS (converted by put.io) at the current moment. */
   async attachHls(url: string, atS: number): Promise<void> {
     this.generation++;
+    this.loadSeq++;
+    this.loadKind = "hls";
     this.dropSeek();
     this.dropHls();
     const v = this.active;
     this.stopPick();
+    this.ev.onAudioTrack?.(null); // put.io chose it
     v.muted = false;
     this.offset = 0;
     this.compat = false;
@@ -865,7 +922,7 @@ export class HandoffEngine {
   private async swapAtBreak(target?: number, cameFrom?: number) {
     const up = this.naturalBreak;
     if (!up || this.busy || up.fromVariantId !== this.variantId) return;
-    this.busy = true;
+    this.busy = this.swapping = true;
     this.stopPick(); // it stays muted; if this fails, the choosing starts again
     const before = this.active;
     if (this.opts.tv) {
@@ -916,7 +973,7 @@ export class HandoffEngine {
       // The film gave up the TV's player and got it back: its track may be the first one again.
       if (!this.destroyed && this.active === before) this.pickAudio();
     } finally {
-      this.busy = false;
+      this.busy = this.swapping = false;
       const seek = this.swap?.seek ?? null;
       this.swap = null;
       if (seek !== null && !this.destroyed) this.seekTo(this.variantId === up.to.variantId ? up.a * seek + up.b : seek);
@@ -932,6 +989,7 @@ export class HandoffEngine {
     old.removeAttribute("src");
     old.load();
     this.stream = up.to;
+    this.loadKind = "direct";
     this.pending = null;
     this.naturalBreak = null;
     if (this.nextSub !== undefined) {
@@ -943,6 +1001,7 @@ export class HandoffEngine {
     this.ev.onCues?.(Array.from(t?.activeCues ?? []).map((c) => (c as VTTCue).text));
     this.trackFrames(this.active);
     this.ev.onSwitched?.({ mode, fromVariantId: up.fromVariantId, toVariantId: up.to.variantId, gapMs: Math.round(gapMs * 10) / 10, droppedFrames: dropped, atS }, up.to);
+    this.ev.onAudioTrack?.(this.active.muted ? null : this.askedIndex); // muted: its track is still to be chosen
   }
 
   private resetStandby() {

@@ -163,13 +163,15 @@ class TvVideo extends EventTarget {
   }
 }
 
-const film = (variantId: string, audioPick: AudioPick | null = ask(1, "it", "en")) =>
-  ({ variantId, url: `/${variantId}`, label: variantId, durationS: 7200, subtitles: [], needsAudioPick: !!audioPick, audioTracks: audioPick?.languages.map((language, index) => ({ index, language, current: index === audioPick.index })) ?? [] }) as unknown as StreamInfo;
+const film = (variantId: string, audioPick: AudioPick | null = ask(1, "it", "en"), needsAudioPick = !!audioPick) =>
+  ({ variantId, url: `/${variantId}`, label: variantId, durationS: 7200, subtitles: [], needsAudioPick, audioTracks: audioPick?.languages.map((language, index) => ({ index, language, current: index === audioPick.index })) ?? [] }) as unknown as StreamInfo;
 const upgradeTo = (to: StreamInfo): UpgradeReady => ({ tmdbId: 1, fromVariantId: "fast", to, a: 1, b: 0, cutsFrom: [], scanned: null, mode: "natural-break", better: true });
 
 describe("the player on the TV, with a film that starts in the wrong language", () => {
   let picks: (PickReport & { variantId: string })[];
   let errors: number;
+  /** What the menu is told is playing. */
+  let on: (number | null)[];
   let engine: HandoffEngine;
   let compatUp: boolean;
   const v = (): TvVideo => engine.active as unknown as TvVideo;
@@ -188,7 +190,8 @@ describe("the player on the TV, with a film that starts in the wrong language", 
     });
     picks = [];
     errors = 0;
-    engine = new HandoffEngine({ appendChild() {} } as unknown as HTMLElement, { onAudioPick: (r) => picks.push(r), onError: () => errors++ }, { tv: true, picksAudio: (s) => s.needsAudioPick });
+    on = [];
+    engine = new HandoffEngine({ appendChild() {} } as unknown as HTMLElement, { onAudioPick: (r) => picks.push(r), onError: () => errors++, onAudioTrack: (i) => on.push(i) }, { tv: true, picksAudio: (s) => s.needsAudioPick, switchesAudio: () => true, needsCompat: (s) => s.label === "truehd" });
   });
   afterEach(() => {
     engine.destroy();
@@ -392,5 +395,168 @@ describe("the player on the TV, with a film that starts in the wrong language", 
     await wait(2000);
     expect(v().muted).toBe(false);
     expect(picks).toEqual([]);
+  });
+
+  describe("a track picked by hand (D74)", () => {
+    const italian = film("fast", ask(0, "it", "en"), false); // what the file starts with
+    const english = film("fast");
+    const since = async (ms: number) => {
+      v().heard = [];
+      await wait(ms);
+      return heard();
+    };
+
+    it("switches in the playing film, without loading it again; and back to the file's own", async () => {
+      await open(italian, 1000);
+      await wait(1000);
+      const el = v();
+      const loads = vi.spyOn(el, "src", "set");
+      expect(on.at(-1)).toBe(0);
+      expect(await engine.changeAudio(english)).toBe(true);
+      expect(on.at(-1)).toBe(0); // not yet
+      expect(await since(1500)).toEqual(["it", "en"]); // no silence either: the sound was fine
+      expect(on.at(-1)).toBe(1);
+      await engine.changeAudio(italian);
+      expect(await since(1500)).toEqual(["en", "it"]);
+      expect(on.at(-1)).toBe(0);
+      expect(loads).not.toHaveBeenCalled();
+      expect(engine.isCompat).toBe(false);
+      expect(picks.map((p) => [p.failed, p.chosen])).toEqual([[null, 1], [null, 0]]);
+    });
+
+    it("while the automatic choice is still being made: only the picked one is ever heard", async () => {
+      for (const at of [150, 450, 650]) {
+        engine.destroy();
+        engine = new HandoffEngine({ appendChild() {} } as unknown as HTMLElement, { onAudioTrack: (i) => on.push(i) }, { tv: true, picksAudio: (s) => s.needsAudioPick, switchesAudio: () => true });
+        TvVideo.files["/fast"] = ["it", "en", "fr"];
+        void engine.load(film("fast", ask(1, "it", "en", "fr")), 0);
+        await wait(at);
+        expect(v().muted).toBe(true);
+        await engine.changeAudio(film("fast", ask(2, "it", "en", "fr")));
+        await wait(2000);
+        expect(heard()).toEqual(["-", "fr"]);
+        expect(on.at(-1)).toBe(2);
+      }
+    });
+
+    it("while paused: it's what plays on, and only then what the menu shows", async () => {
+      await open(italian);
+      await wait(1000);
+      engine.pause();
+      await wait(100);
+      await engine.changeAudio(english);
+      await wait(5000);
+      expect(on.at(-1)).toBe(0);
+      engine.play();
+      expect(await since(1500)).toEqual(["-", "en"]);
+      expect(on.at(-1)).toBe(1);
+    });
+
+    it("the last of several quick choices wins", async () => {
+      await open(italian);
+      await wait(1000);
+      void engine.changeAudio(english);
+      await wait(200);
+      void engine.changeAudio(italian);
+      await wait(100);
+      void engine.changeAudio(english);
+      await wait(2000);
+      expect(await since(500)).toEqual(["en"]);
+      expect(v().audioTracks!.map((t) => t.enabled)).toEqual([false, true]);
+    });
+
+    it("while a better copy takes over: says so, and is then made on that copy", async () => {
+      await open(italian);
+      await wait(1000);
+      void engine.upgrade(upgradeTo(film("best", ask(0, "it", "en"), false)));
+      engine.seekTo(600);
+      await wait(10);
+      const done = engine.changeAudio(english);
+      await wait(1000);
+      expect(await done).toBe(false);
+      expect(engine.variantId).toBe("best");
+      expect(await engine.changeAudio(film("best"))).toBe(true);
+      expect(await since(2000)).toEqual(["it", "en"]);
+      expect(v().muted).toBe(false);
+    });
+
+    it("a waiting better copy, described with the old track, is dropped", async () => {
+      await open(italian);
+      await wait(1000);
+      void engine.upgrade(upgradeTo(film("best", ask(0, "it", "en"), false)));
+      await engine.changeAudio(english);
+      engine.pause();
+      await wait(1000);
+      expect(engine.variantId).toBe("fast");
+    });
+
+    it("not certain, or not playable here: the converted stream, at the same spot", async () => {
+      TvVideo.files["/fast"] = ["it"];
+      await open(italian, 1000);
+      await wait(1000);
+      await engine.changeAudio(english);
+      await wait(5000);
+      expect(engine.isCompat).toBe(true);
+      expect(engine.now()).toBeGreaterThan(1005);
+      expect(engine.now()).toBeLessThan(1007);
+      expect(on.at(-1)).toBe(1);
+      expect(v().muted).toBe(false);
+      expect(await since(500)).toEqual(["converted"]);
+
+      TvVideo.files["/fast"] = ["it", "en"];
+      await Promise.all([engine.changeAudio({ ...english, label: "truehd" }), wait(200)]);
+      expect(engine.isCompat).toBe(true);
+      expect(engine.gaveUpOnTracks).toBe(false);
+    });
+
+    it("can't get back to the file's own track: loading the file again does it", async () => {
+      await open();
+      await wait(1500);
+      TvVideo.broken = "ignores";
+      await engine.changeAudio(italian);
+      await wait(3000);
+      expect(engine.isCompat).toBe(false);
+      expect(await since(500)).toEqual(["it"]);
+      expect(on.at(-1)).toBe(0);
+    });
+
+    it("tries a copy again whose tracks couldn't be switched before", async () => {
+      TvVideo.broken = "throws";
+      await open(film("fast"), 1000);
+      await wait(3000);
+      expect(engine.gaveUpOnTracks).toBe(true);
+      TvVideo.broken = null;
+      await Promise.all([engine.changeAudio(english), wait(200)]);
+      expect(engine.isCompat).toBe(false);
+      expect(await since(2000)).toEqual(["-", "en"]);
+      expect(engine.now()).toBeGreaterThan(1004);
+    });
+
+    it("while the converted stream is still being fetched: the choice wins, and the old stream never lands on it", async () => {
+      TvVideo.broken = "throws";
+      vi.stubGlobal("fetch", async () => (await new Promise((r) => setTimeout(r, 1000)), { json: async () => ({ start: 0, url: "/compat0" }) }));
+      await open();
+      await wait(500); // given up, and fetching
+      expect(engine.gaveUpOnTracks).toBe(true);
+      TvVideo.broken = null;
+      void engine.changeAudio(italian);
+      await wait(3000);
+      expect(engine.isCompat).toBe(false);
+      expect(await since(500)).toEqual(["it"]);
+      expect([on.at(-1), errors]).toEqual([0, 0]);
+    });
+
+    it("on a device that can't switch, the copy loads again, converted", async () => {
+      engine.destroy();
+      engine = new HandoffEngine({ appendChild() {} } as unknown as HTMLElement, { onAudioTrack: (i) => on.push(i) }, { needsCompat: (s) => s.needsAudioPick });
+      await open(italian);
+      await wait(1000);
+      await Promise.all([engine.changeAudio(english), wait(200)]);
+      expect(engine.isCompat).toBe(true);
+      expect(on.at(-1)).toBe(1);
+      await Promise.all([engine.changeAudio(italian), wait(200)]);
+      expect(engine.isCompat).toBe(false);
+      expect(on.at(-1)).toBe(0);
+    });
   });
 });

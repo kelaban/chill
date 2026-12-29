@@ -9,7 +9,7 @@ import { StallWatch, type Stall } from "../player/stalls";
 import { Spinner } from "../components/ui";
 import { useServerEvents } from "../events";
 import { isBack, isWebOs, KEY } from "../keys";
-import { audioIsSilent, needsCompat, picksAudio } from "../player/codecs";
+import { audioIsSilent, needsCompat, picksAudio, switchesAudio } from "../player/codecs";
 import { HandoffEngine, matchSub } from "../player/handoff";
 import { subDetail, visibleSubs } from "../player/subtitleRows";
 import { TrackMenu, type MenuRow } from "../player/TrackMenu";
@@ -194,13 +194,18 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
   const [audio, setAudio] = useState({ codec: stream.audioCodec, channels: stream.audioChannels });
   const [path, setPath] = useState<PlaybackPath>("direct");
   const [audioTracks, setAudioTracks] = useState<AudioTrackDto[]>(stream.audioTracks ?? []);
-  const changingAudio = useRef(false);
+  /** The track that is really playing, by the player's word; `audioTracks` says which one should. */
+  const [audioOn, setAudioOn] = useState<number | null>(null);
+  const audioWanted = audioTracks.find((t) => t.current);
+  /** Chosen, but not playing yet. put.io's own stream has a sound of its own. */
+  const audioPending = !!audioWanted && audioOn !== audioWanted.index && path !== "hls" && !!engine.current?.current?.audioTracks?.length;
+  const audioPicks = useRef(0);
   /** The menu that's open: `at` is the highlighted row, `all` unfolds the other versions. */
   const [menu, setMenu] = useState<{ kind: "audio" | "subtitles"; at: number; all: boolean } | null>(null);
   const { shown, hidden } = visibleSubs(subs, curSub?.id ?? null, menu?.all ?? false);
   const rows: MenuRow[] =
     menu?.kind === "audio"
-      ? audioTracks.map((t) => ({ key: String(t.index), testId: `audio-option-${t.index}`, label: t.label, detail: describeAudio(t.codec, t.channels, "direct"), current: t.current, choose: () => void chooseAudio(t) }))
+      ? audioTracks.map((t) => ({ key: String(t.index), testId: `audio-option-${t.index}`, label: t.label, detail: describeAudio(t.codec, t.channels, "direct") + (audioPending && t.current ? (playing ? " · switching…" : " · when it plays on") : ""), current: t.index === audioOn, choose: () => void chooseAudio(t) }))
       : [
           { key: "off", testId: "subtitle-option-off", label: "Off", current: !curSub, choose: () => chooseSub(null) },
           ...shown.map((t) => ({ key: t.id, testId: `subtitle-option-${t.id}`, label: t.label, detail: subDetail(t), current: curSub?.id === t.id, choose: () => chooseSub(t) })),
@@ -301,13 +306,14 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
         const v = watch.endedEarly(performance.now(), at);
         if (v && !handling) void onFreeze(v);
       },
+      onAudioTrack: (index) => setAudioOn(index),
       onAudioPick: (r) => {
         setPath(engine.current?.isCompat ? "compat" : "direct");
         void record({ kind: "audio-pick", tmdbId, ...r });
       },
       onSelfPaused: () => void record({ kind: "self-paused", tmdbId, ...engine.current?.snapshot() }),
       onDebug: (m) => console.debug("[handoff]", m),
-    }, { needsCompat, picksAudio, tv: isWebOs(), keyframes: api.keyframes });
+    }, { needsCompat, picksAudio, switchesAudio, tv: isWebOs(), keyframes: api.keyframes });
     engine.current = e;
     (window as unknown as { __chillEngine?: HandoffEngine }).__chillEngine = e;
     (window as unknown as { __chillHandoff?: unknown[] }).__chillHandoff ??= [];
@@ -509,34 +515,41 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
     setMenu({ kind, at: Math.max(0, at), all: false });
     // The tracks may have been measured since the film started.
     if (kind === "audio" && !audioTracks.length)
-      void api.playStatus(tmdbId).then((s) => s.stream?.variantId === engine.current?.variantId && setAudioTracks(s.stream?.audioTracks ?? []), () => {});
+      void api.streamInfo(variantId).then((s) => {
+        if (s.variantId !== engine.current?.variantId) return;
+        setAudioTracks(s.audioTracks);
+        engine.current.learnTracks(s);
+      }, () => {});
   };
 
-  /** Play this audio track, here and from now on: the film reloads where it is. */
+  /** Play this audio track, here and from now on. The newest choice wins. */
   async function chooseAudio(t: AudioTrackDto) {
     setMenu(null);
     const e = engine.current;
-    if (!e || t.current || changingAudio.current) return;
-    changingAudio.current = true;
-    const from = e.variantId;
+    if (!e || (t.current && t.index === audioOn && !e.gaveUpOnTracks)) return;
+    const n = ++audioPicks.current;
+    const current = () => n === audioPicks.current && engine.current === e;
+    const slow = setTimeout(() => current() && setNote("Switching audio…"), 400);
     try {
-      setNote("Switching audio…");
-      let to: StreamInfo | undefined = await api.setAudio(tmdbId, from, t.index);
-      if (engine.current === e && e.variantId !== from) to = (await api.playStatus(tmdbId)).stream; // another copy took over meanwhile
-      if (engine.current !== e || !to || to.variantId !== e.variantId) return;
-      setAudioTracks(to.audioTracks);
-      setAudio({ codec: to.audioCodec, channels: to.audioChannels });
-      await e.changeAudio(to);
-      if (engine.current !== e) return;
+      let to = await api.setAudio(tmdbId, e.variantId, t.index);
+      for (let tries = 0; current(); tries++) {
+        setAudioTracks(to.audioTracks);
+        setAudio({ codec: to.audioCodec, channels: to.audioChannels });
+        if ((await e.changeAudio(to)) || tries === 3) break;
+        if (current()) to = await api.streamInfo(e.variantId); // another copy took over meanwhile
+      }
+      if (!current()) return;
       setPath(e.isCompat ? "compat" : "direct");
       const up = await api.upgrade(tmdbId, e.variantId).catch(() => null);
-      if (up && engine.current === e) void e.upgrade(up);
+      if (up && current()) void e.upgrade(up);
     } catch {
+      clearTimeout(slow);
+      if (!current()) return;
       setNote("Couldn't switch the audio.");
       await new Promise((r) => setTimeout(r, 3000));
     } finally {
-      changingAudio.current = false;
-      if (engine.current === e) setNote(null);
+      clearTimeout(slow);
+      if (current()) setNote(null);
     }
   }
 
@@ -611,7 +624,7 @@ function Player({ tmdbId, title, subtitleLine, stream, startAtS, onExit, onNext 
                   else openMenu.current(kind);
                 }}
               >
-                {kind === "audio" ? `Audio: ${audioTracks.find((t) => t.current)?.label ?? "Default"}` : `Subtitles: ${curSub ? curSub.label : "Off"}`}
+                {kind === "audio" ? `Audio: ${audioPending ? `${audioWanted.label}…` : (audioTracks.find((t) => t.index === audioOn)?.label ?? "Default")}` : `Subtitles: ${curSub ? curSub.label : "Off"}`}
               </button>
             ))}
             <span className="hidden text-white/40 lg:inline">↑ audio · ↓ subtitles · OK pause · Back exit</span>
